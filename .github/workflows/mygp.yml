@@ -60,16 +60,18 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
+      # ক্যাশিং ব্যবহার করে বারবার টুল ডাউনলোডের সময় বাঁচানো হয়েছে
       - name: Cache Build Tools
         uses: actions/cache@v4
         with:
           path: tools_cache
-          key: apk-mod-tools-v4-${{ runner.os }}
+          key: apk-mod-tools-v5-${{ runner.os }}
 
       - name: Install Tools
         run: |
           set -e
           sudo apt-get update -qq && sudo apt-get install -y -qq wget curl zip unzip xmlstarlet aapt
+          # gdown এর পুরোনো ভার্সন ইনস্টল করা হচ্ছে যাতে --fuzzy কাজ করে
           pip install -q gdown==4.6.0 pillow requests
 
           mkdir -p tools_cache
@@ -148,10 +150,11 @@ jobs:
             exit 1
           fi
 
+      # -resm keep যুক্ত করা হয়েছে যাতে apktool ডামি ফাইল তৈরি না করে
       - name: Decompile APK
         run: |
           set -e
-          java -Xmx4g -jar tools_cache/apktool.jar d universal.apk -o decompiled_app -f
+          java -Xmx4g -jar tools_cache/apktool.jar d universal.apk -o decompiled_app -f -resm keep
           if [ ! -d "decompiled_app/smali" ] && [ ! -d "decompiled_app/smali_classes2" ]; then
             echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে। apktool বের করতে পারেনি।"
             exit 1
@@ -332,6 +335,27 @@ jobs:
                       for name in ["ic_launcher.png", "ic_launcher_round.png", "icon.png"]:
                           resized.save(os.path.join(dir_path, name), format="PNG", optimize=True)
           print("[+] App icon updated.")
+          EOF
+
+      # বিল্ড করার আগে ডামি রিসোর্স ফাইলগুলো মুছে ফেলার স্টেপ (যা এরর দিচ্ছিল)
+      - name: Clean APKTOOL Dummy Resources
+        run: |
+          echo "🧹 ডামি রিসোর্স ফাইল পরিষ্কার করা হচ্ছে..."
+          find decompiled_app/res -name "APKTOOL_DUMMYVAL_*" -type f -delete
+          find decompiled_app/res -name "APKTOOL_DUMMY_*" -type f -delete
+          python3 - << 'EOF'
+          import os
+          for root, _, files in os.walk("decompiled_app/res"):
+              for file in files:
+                  if file.endswith(".xml"):
+                      p = os.path.join(root, file)
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          lines = f.readlines()
+                      new_lines = [l for l in lines if "APKTOOL_DUMMY_" not in l]
+                      if len(new_lines) != len(lines):
+                          with open(p, "w", encoding="utf-8") as f:
+                              f.writelines(new_lines)
+          print("✅ ডামি রিসোর্স পরিষ্কার সম্পন্ন।")
           EOF
 
       - name: Rebuild APK
