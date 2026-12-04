@@ -8,12 +8,14 @@ on:
         required: true
         type: choice
         options:
+          - 'APKPure'
+          - 'Aptoide'
           - 'GoogleDrive'
           - 'DirectURL'
           - 'PlayStore'
-        default: 'GoogleDrive'
+        default: 'APKPure'
       app_identifier:
-        description: 'Google Drive লিংক/ID, Direct APK/XAPK লিংক, অথবা Package Name'
+        description: 'প্যাকেজ নাম (যেমন: com.example.app), Google Drive লিংক/ID, Direct APK/XAPK লিংক'
         required: true
         type: string
         default: ''
@@ -97,10 +99,9 @@ jobs:
             wget -q -O tools_cache/uber-apk-signer.jar https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar
           fi
 
-          if [ "${{ github.event.inputs.source_type }}" == "PlayStore" ]; then
-            if ! command -v apkeep >/dev/null 2>&1; then
-              cargo install apkeep
-            fi
+          # apkeep সবসময় ইনস্টল করা হবে (APKPure ও PlayStore উভয়ের জন্য দরকার)
+          if ! command -v apkeep >/dev/null 2>&1; then
+            cargo install apkeep
           fi
 
       - name: Download & Merge to Universal APK
@@ -117,14 +118,46 @@ jobs:
             exit 1
           fi
 
-          if [ "$SOURCE" == "PlayStore" ]; then
+          if [ "$SOURCE" == "APKPure" ]; then
+            echo "APKPure থেকে লেটেস্ট ভার্সন ডাউনলোড করা হচ্ছে: $ID"
+            mkdir -p downloaded_apks
+            # apkeep ডিফল্টভাবে APKPure ব্যবহার করে এবং কোনো ক্রেডেনশিয়াল লাগে না
+            apkeep -a "$ID" -d apk-pure downloaded_apks/ || true
+
+            # যদি apkeep ব্যর্থ হয়, তবে সরাসরি curl দিয়ে চেষ্টা করা হবে
+            if [ ! "$(find downloaded_apks -name '*.apk' -o -name '*.xapk' | head -n 1)" ]; then
+              echo "apkeep ব্যর্থ, সরাসরি APKPure ডাউনলোড লিংক ব্যবহার করা হচ্ছে..."
+              curl -sk -L --max-time 120 "https://d.apkpure.net/b/APK/${ID}?version=latest" -o downloaded_apks/app.apk
+            fi
+            # এখান থেকে পরের ধাপে ফাইল প্রসেস করা হবে
+
+          elif [ "$SOURCE" == "Aptoide" ]; then
+            echo "Aptoide থেকে লেটেস্ট ভার্সন ডাউনলোড করা হচ্ছে: $ID"
+            mkdir -p downloaded_apks
+            # Aptoide-এর পাবলিক API থেকে সরাসরি ডাউনলোড লিংক বের করা
+            DOWNLOAD_URL=$(curl -sS "https://ws75.aptoide.com/api/7/app/getMeta?package_name=${ID}" | grep -o '"url":"[^"]*"' | head -n 1 | cut -d'"' -f4)
+            if [ -z "$DOWNLOAD_URL" ]; then
+              echo "::error::Aptoide API থেকে ডাউনলোড লিংক পাওয়া যায়নি।"
+              exit 1
+            fi
+            curl -fL -sS "$DOWNLOAD_URL" -o downloaded_apks/app.apk
+
+          elif [ "$SOURCE" == "PlayStore" ]; then
             if [ -z "$PLAY_EMAIL" ] || [ -z "$PLAY_TOKEN" ]; then
-              echo "::error::PlayStore ডাউনলোডের জন্য GitHub Secrets-এ GOOGLE_PLAY_EMAIL এবং GOOGLE_PLAY_AAS_TOKEN দিন, অথবা GoogleDrive / DirectURL ব্যবহার করুন।"
+              echo "::error::PlayStore ডাউনলোডের জন্য GitHub Secrets-এ GOOGLE_PLAY_EMAIL এবং GOOGLE_PLAY_AAS_TOKEN দিন, অথবা APKPure / Aptoide ব্যবহার করুন।"
               exit 1
             fi
             mkdir -p downloaded_apks
             apkeep -a "$ID" -e "$PLAY_EMAIL" -t "$PLAY_TOKEN" downloaded_apks/
 
+          elif [ "$SOURCE" == "GoogleDrive" ]; then
+            gdown --fuzzy "$ID" -O downloaded_file || curl -L -sS "https://drive.google.com/uc?export=download&id=$(echo "$ID" | sed -n 's/.*[-\/d]\([a-zA-Z0-9_-]\{25,\}\).*/\1/p')" -o downloaded_file
+          else
+            curl -fL -sS "$ID" -o downloaded_file
+          fi
+
+          # ---------- এখান থেকে সব সোর্সের ফাইলকে universal.apk-এ রূপান্তর ----------
+          if [ "$SOURCE" == "APKPure" ] || [ "$SOURCE" == "Aptoide" ]; then
             apks_file=$(find downloaded_apks -type f -name "*.apks" | head -n 1)
             xapk_file=$(find downloaded_apks -type f -name "*.xapk" | head -n 1)
             apk_count=$(find downloaded_apks -type f -name "*.apk" | wc -l)
@@ -139,39 +172,54 @@ jobs:
             elif [ "$apk_count" -eq "1" ]; then
               find downloaded_apks -name "*.apk" -exec cp {} universal.apk \;
             else
-              echo "::error::Play Store থেকে কোনো APK ফাইল পাওয়া যায়নি।"
+              echo "::error::ডাউনলোড করা ফোল্ডারে কোনো APK/XAPK পাওয়া যায়নি।"
               exit 1
             fi
 
-          elif [ "$SOURCE" == "GoogleDrive" ]; then
-            gdown --fuzzy "$ID" -O downloaded_file || curl -L -sS "https://drive.google.com/uc?export=download&id=$(echo "$ID" | sed -n 's/.*[-\/d]\([a-zA-Z0-9_-]\{25,\}\).*/\1/p')" -o downloaded_file
           else
-            curl -fL -sS "$ID" -o downloaded_file
-          fi
+            # PlayStore, GoogleDrive, DirectURL-এর জন্য পুরোনো লজিক
+            if [ "$SOURCE" == "PlayStore" ]; then
+              apks_file=$(find downloaded_apks -type f -name "*.apks" | head -n 1)
+              xapk_file=$(find downloaded_apks -type f -name "*.xapk" | head -n 1)
+              apk_count=$(find downloaded_apks -type f -name "*.apk" | wc -l)
 
-          if [ "$SOURCE" != "PlayStore" ]; then
-            test -s downloaded_file || { echo "::error::ডাউনলোড করা ফাইল খালি বা পাওয়া যায়নি।"; exit 1; }
-
-            if unzip -t downloaded_file >/dev/null 2>&1; then
-              if unzip -l downloaded_file | grep -qE "(^|[[:space:]])AndroidManifest\.xml$"; then
-                mv downloaded_file universal.apk
+              if [ -n "$apks_file" ]; then
+                java -Xmx4g -jar tools_cache/APKEditor.jar m -i "$apks_file" -o universal.apk
+              elif [ -n "$xapk_file" ]; then
+                java -Xmx4g -jar tools_cache/APKEditor.jar m -i "$xapk_file" -o universal.apk
+              elif [ "$apk_count" -gt "1" ]; then
+                (cd downloaded_apks && zip -q -r ../split_bundle.apks $(find . -name "*.apk"))
+                java -Xmx4g -jar tools_cache/APKEditor.jar m -i split_bundle.apks -o universal.apk
+              elif [ "$apk_count" -eq "1" ]; then
+                find downloaded_apks -name "*.apk" -exec cp {} universal.apk \;
               else
-                mkdir -p extracted_bundle
-                unzip -q downloaded_file -d extracted_bundle
-                nested_apks=$(find extracted_bundle -type f -name "*.apks" | head -n 1)
-                if [ -n "$nested_apks" ]; then
-                  java -Xmx4g -jar tools_cache/APKEditor.jar m -i "$nested_apks" -o universal.apk
-                else
-                  java -Xmx4g -jar tools_cache/APKEditor.jar m -i extracted_bundle -o universal.apk
-                fi
+                echo "::error::Play Store থেকে কোনো APK ফাইল পাওয়া যায়নি।"
+                exit 1
               fi
             else
-              mv downloaded_file universal.apk
+              test -s downloaded_file || { echo "::error::ডাউনলোড করা ফাইল খালি বা পাওয়া যায়নি।"; exit 1; }
+
+              if unzip -t downloaded_file >/dev/null 2>&1; then
+                if unzip -l downloaded_file | grep -qE "(^|[[:space:]])AndroidManifest\.xml$"; then
+                  mv downloaded_file universal.apk
+                else
+                  mkdir -p extracted_bundle
+                  unzip -q downloaded_file -d extracted_bundle
+                  nested_apks=$(find extracted_bundle -type f -name "*.apks" | head -n 1)
+                  if [ -n "$nested_apks" ]; then
+                    java -Xmx4g -jar tools_cache/APKEditor.jar m -i "$nested_apks" -o universal.apk
+                  else
+                    java -Xmx4g -jar tools_cache/APKEditor.jar m -i extracted_bundle -o universal.apk
+                  fi
+                fi
+              else
+                mv downloaded_file universal.apk
+              fi
             fi
           fi
 
-          test -s universal.apk || { echo "::error::universal.apk তৈরি করা যায়নি।"; exit 1; }
-          echo "universal.apk সফলভাবে প্রস্তুত হয়েছে ($(du -h universal.apk | cut -f1))."
+          test -s universal.apk || { echo "::error::universal.apk তৈরি করা যায়নি।"; exit 1; }
+          echo "universal.apk সফলভাবে প্রস্তুত হয়েছে ($(du -h universal.apk | cut -f1))."
 
       - name: Decompile APK
         run: |
@@ -235,15 +283,12 @@ jobs:
 
                       orig_content = content
 
-                      # OkHttp3 CertificatePinner check(String, List)
                       pinner_pat = r'(\.method\s+public(?:\s+final)?\s+check\(Ljava/lang/String;Ljava/util/List;\)V\n)([\s\S]*?)(\n\.end method)'
                       content, n1 = re.subn(pinner_pat, r'\1    .registers 3\n    return-void\3', content)
 
-                      # X509TrustManager checkServerTrusted
                       tm_pat = r'(\.method\s+public\s+checkServerTrusted\([^\)]+\)V\n)([\s\S]*?)(\n\.end method)'
                       content, n2 = re.subn(tm_pat, r'\1    .registers 4\n    return-void\3', content)
 
-                      # WebViewClient onReceivedSslError
                       wv_pat = r'(\.method\s+public\s+onReceivedSslError\(Landroid/webkit/WebView;Landroid/webkit/SslErrorHandler;Landroid/net/http/SslError;\)V\n)([\s\S]*?)(\n\.end method)'
                       content, n3 = re.subn(wv_pat, r'\1    .registers 4\n    invoke-virtual {p2}, Landroid/webkit/SslErrorHandler;->proceed()V\n    return-void\3', content)
 
@@ -430,7 +475,7 @@ jobs:
         run: |
           set -e
           java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2
-          test -s modded_unsigned.apk || { echo "::error::APK রি-বিল্ড ব্যর্থ হয়েছে।"; exit 1; }
+          test -s modded_unsigned.apk || { echo "::error::APK রি-বিল্ড ব্যর্থ হয়েছে।"; exit 1; }
 
       - name: Sign Modded APK
         env:
