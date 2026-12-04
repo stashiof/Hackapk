@@ -70,7 +70,6 @@ jobs:
         run: |
           set -e
           sudo apt-get update -qq && sudo apt-get install -y -qq wget curl zip unzip xmlstarlet aapt
-          # gdown এর পুরোনো ভার্সন ইনস্টল করা হচ্ছে যাতে --fuzzy কাজ করে
           pip install -q gdown==4.6.0 pillow requests
 
           mkdir -p tools_cache
@@ -101,7 +100,6 @@ jobs:
           if [[ "$ID" == http* ]] || [[ "$ID" == *"drive.google.com"* ]]; then
             echo "→ লিংক ডিটেক্ট করা হয়েছে। ডাউনলোড করা হচ্ছে..."
             if [[ "$ID" == *"drive.google.com"* ]]; then
-              # gdown এর --fuzzy ফ্ল্যাগ এখন কাজ করবে
               gdown --fuzzy "$ID" -O downloaded_file || { echo "::error::Google Drive ডাউনলোড ব্যর্থ। ফাইলটি পাবলিকলি শেয়ার করা আছে কিনা চেক করুন।"; exit 1; }
             else
               curl -fL -sS --max-time 300 "$ID" -o downloaded_file || { echo "::error::Direct URL ডাউনলোড ব্যর্থ।"; exit 1; }
@@ -339,11 +337,13 @@ jobs:
       - name: Rebuild APK
         run: |
           set -e
+          echo "🔄 সাধারণ বিল্ড চেষ্টা করা হচ্ছে..."
           if ! java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
             echo "⚠️ সাধারণ বিল্ড ফেইল করেছে। রোবাস্ট মোডে (-r) চেষ্টা করা হচ্ছে..."
             java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2 -r
           fi
           test -s modded_unsigned.apk || { echo "::error::APK রি-বিল্ড সম্পূর্ণ ব্যর্থ।"; exit 1; }
+          echo "✅ APK সফলভাবে রি-বিল্ড হয়েছে।"
 
       - name: Sign Modded APK
         env:
