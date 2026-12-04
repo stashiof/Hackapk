@@ -60,18 +60,16 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
-      # ক্যাশিং ব্যবহার করে বারবার টুল ডাউনলোডের সময় বাঁচানো হয়েছে
       - name: Cache Build Tools
         uses: actions/cache@v4
         with:
           path: tools_cache
-          key: apk-mod-tools-v5-${{ runner.os }}
+          key: apk-mod-tools-v6-${{ runner.os }}
 
       - name: Install Tools
         run: |
           set -e
           sudo apt-get update -qq && sudo apt-get install -y -qq wget curl zip unzip xmlstarlet aapt
-          # gdown এর পুরোনো ভার্সন ইনস্টল করা হচ্ছে যাতে --fuzzy কাজ করে
           pip install -q gdown==4.6.0 pillow requests
 
           mkdir -p tools_cache
@@ -100,24 +98,22 @@ jobs:
           SUCCESS=0
 
           if [[ "$ID" == http* ]] || [[ "$ID" == *"drive.google.com"* ]]; then
-            echo "→ লিংক ডিটেক্ট করা হয়েছে। ডাউনলোড করা হচ্ছে..."
+            echo "→ লিংক ডিটেক্ট করা হয়েছে। ডাউনলোড করা হচ্ছে..."
             if [[ "$ID" == *"drive.google.com"* ]]; then
-              gdown --fuzzy "$ID" -O downloaded_file || { echo "::error::Google Drive ডাউনলোড ব্যর্থ। ফাইলটি পাবলিকলি শেয়ার করা আছে কিনা চেক করুন।"; exit 1; }
+              gdown --fuzzy "$ID" -O downloaded_file || { echo "::error::Google Drive ডাউনলোড ব্যর্থ। ফাইলটি পাবলিকলি শেয়ার করা আছে কিনা চেক করুন।"; exit 1; }
             else
               curl -fL -sS --max-time 300 "$ID" -o downloaded_file || { echo "::error::Direct URL ডাউনলোড ব্যর্থ।"; exit 1; }
             fi
             SUCCESS=1
           else
-            echo "→ প্যাকেজ নাম ডিটেক্ট করা হয়েছে: $ID। স্টোর থেকে খোঁজা হচ্ছে..."
+            echo "→ প্যাকেজ নাম ডিটেক্ট করা হয়েছে: $ID। স্টোর থেকে খোঁজা হচ্ছে..."
             if [ "$SUCCESS" -eq 0 ]; then
-              echo "APKPure থেকে চেষ্টা করা হচ্ছে..."
               apkeep -a "$ID" -d apk-pure . 2>/dev/null && SUCCESS=1
               if [ "$SUCCESS" -eq 0 ]; then
                 curl -skL --max-time 120 "https://d.apkpure.net/b/APK/${ID}?version=latest" -o "apkpure_${ID}.apk" && [ -s "apkpure_${ID}.apk" ] && SUCCESS=1 || true
               fi
             fi
             if [ "$SUCCESS" -eq 0 ]; then
-              echo "Aptoide থেকে চেষ্টা করা হচ্ছে..."
               META=$(curl -sS --max-time 30 "https://ws75.aptoide.com/api/7/app/getMeta?package_name=${ID}" 2>/dev/null || true)
               URL=$(echo "$META" | grep -o '"path":"[^"]*"' | head -n1 | cut -d'"' -f4 || true)
               if [ -n "$URL" ]; then
@@ -127,7 +123,7 @@ jobs:
           fi
 
           if [ "$SUCCESS" -eq 0 ]; then
-            echo "::error::অ্যাপটি ডাউনলোড করা সম্ভব হয়নি। প্যাকেজ নাম বা লিংক চেক করুন।"
+            echo "::error::অ্যাপটি ডাউনলোড করা সম্ভব হয়নি।"
             exit 1
           fi
 
@@ -135,10 +131,8 @@ jobs:
           APK_COUNT=$(find . -name "*.apk" -o -name "downloaded_file" | wc -l)
 
           if [ -n "$APKS_FILE" ]; then
-            echo "XAPK/APKS ডিটেক্ট করা হয়েছে। মার্জ করা হচ্ছে..."
             java -Xmx4g -jar ../tools_cache/APKEditor.jar m -i "$APKS_FILE" -o ../universal.apk
           elif [ "$APK_COUNT" -gt 1 ]; then
-            echo "একাধিক APK পাওয়া গেছে। মার্জ করা হচ্ছে..."
             zip -q -r ../split_bundle.apks $(find . -name "*.apk")
             java -Xmx4g -jar ../tools_cache/APKEditor.jar m -i ../split_bundle.apks -o ../universal.apk
           elif [ -f "downloaded_file" ]; then
@@ -146,17 +140,16 @@ jobs:
           elif [ "$APK_COUNT" -eq 1 ]; then
             find . -name "*.apk" -exec mv {} ../universal.apk \;
           else
-            echo "::error::কোনো বৈধ APK ফাইল পাওয়া যায়নি।"
+            echo "::error::কোনো বৈধ APK ফাইল পাওয়া যায়নি।"
             exit 1
           fi
 
-      # -resm keep যুক্ত করা হয়েছে যাতে apktool ডামি ফাইল তৈরি না করে
       - name: Decompile APK
         run: |
           set -e
           java -Xmx4g -jar tools_cache/apktool.jar d universal.apk -o decompiled_app -f -resm keep
           if [ ! -d "decompiled_app/smali" ] && [ ! -d "decompiled_app/smali_classes2" ]; then
-            echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে। apktool বের করতে পারেনি।"
+            echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে।"
             exit 1
           fi
 
@@ -337,26 +330,22 @@ jobs:
           print("[+] App icon updated.")
           EOF
 
-      # বিল্ড করার আগে ডামি রিসোর্স ফাইলগুলো মুছে ফেলার স্টেপ (যা এরর দিচ্ছিল)
-      - name: Clean APKTOOL Dummy Resources
+      - name: Clean APKTOOL Dummy Resources (Including public.xml)
         run: |
-          echo "🧹 ডামি রিসোর্স ফাইল পরিষ্কার করা হচ্ছে..."
+          echo "🧹 ডামি রিসোর্স ফাইল এবং public.xml পরিষ্কার করা হচ্ছে..."
           find decompiled_app/res -name "APKTOOL_DUMMYVAL_*" -type f -delete
           find decompiled_app/res -name "APKTOOL_DUMMY_*" -type f -delete
-          python3 - << 'EOF'
-          import os
-          for root, _, files in os.walk("decompiled_app/res"):
-              for file in files:
-                  if file.endswith(".xml"):
-                      p = os.path.join(root, file)
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                          lines = f.readlines()
-                      new_lines = [l for l in lines if "APKTOOL_DUMMY_" not in l]
-                      if len(new_lines) != len(lines):
-                          with open(p, "w", encoding="utf-8") as f:
-                              f.writelines(new_lines)
-          print("✅ ডামি রিসোর্স পরিষ্কার সম্পন্ন।")
-          EOF
+          
+          # public.xml থেকে ডামি এন্ট্রি মুছে ফেলা
+          PUBLIC_XML="decompiled_app/res/values/public.xml"
+          if [ -f "$PUBLIC_XML" ]; then
+            echo "public.xml থেকে APKTOOL_DUMMY লাইনগুলো রিমুভ করা হচ্ছে..."
+            sed -i '/APKTOOL_DUMMYVAL_/d' "$PUBLIC_XML"
+            sed -i '/APKTOOL_DUMMY_/d' "$PUBLIC_XML"
+          else
+            echo "public.xml পাওয়া যায়নি, কিছু করার নেই।"
+          fi
+          echo "✅ ডামি রিসোর্স পরিষ্কার সম্পন্ন।"
 
       - name: Rebuild APK
         run: |
@@ -367,7 +356,7 @@ jobs:
             java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2 -r
           fi
           test -s modded_unsigned.apk || { echo "::error::APK রি-বিল্ড সম্পূর্ণ ব্যর্থ।"; exit 1; }
-          echo "✅ APK সফলভাবে রি-বিল্ড হয়েছে।"
+          echo "✅ APK সফলভাবে রি-বিল্ড হয়েছে।"
 
       - name: Sign Modded APK
         env:
