@@ -60,7 +60,6 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
-      # ১. ক্যাশ আপডেট করা হয়েছে (টুলস ও বাইনারি সেভ থাকবে)
       - name: Cache Build Tools
         uses: actions/cache@v4
         with:
@@ -71,34 +70,23 @@ jobs:
         run: |
           set -e
           sudo apt-get update -qq && sudo apt-get install -y -qq wget curl zip unzip xmlstarlet aapt
-          pip install -q gdown pillow requests
+          # gdown এর পুরোনো ভার্সন ইনস্টল করা হচ্ছে যাতে --fuzzy কাজ করে
+          pip install -q gdown==4.6.0 pillow requests
 
           mkdir -p tools_cache
-
-          # জার ফাইলগুলো যদি ক্যাশে না থাকে, তবেই ডাউনলোড হবে
           if [ ! -f tools_cache/APKEditor.jar ]; then
-            echo "Downloading APKEditor..."
             wget -q -O tools_cache/APKEditor.jar https://github.com/REAndroid/APKEditor/releases/download/V1.4.1/APKEditor-1.4.1.jar
           fi
-          
           if [ ! -f tools_cache/apktool.jar ]; then
-            echo "Downloading apktool..."
             wget -q -O tools_cache/apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar
           fi
-          
           if [ ! -f tools_cache/uber-apk-signer.jar ]; then
-            echo "Downloading uber-apk-signer..."
             wget -q -O tools_cache/uber-apk-signer.jar https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar
           fi
-
-          # ২. apkeep বাইনারি সরাসরি ডাউনলোড (কম্পাইল করার ঝামেলা নেই, ৩ মিনিট বাঁচবে)
           if [ ! -f tools_cache/apkeep ]; then
-            echo "Downloading pre-compiled apkeep binary..."
             wget -q -O tools_cache/apkeep https://github.com/EFForg/apkeep/releases/download/0.16.0/apkeep-x86_64-unknown-linux-gnu
             chmod +x tools_cache/apkeep
           fi
-          
-          # tools_cache ফোল্ডারটিকে PATH-এ যোগ করা হলো যাতে 'apkeep' কমান্ড হিসেবে কাজ করে
           echo "$PWD/tools_cache" >> $GITHUB_PATH
 
       - name: Download & Merge APK
@@ -110,10 +98,10 @@ jobs:
           cd download_work
           SUCCESS=0
 
-          # স্মার্ট ডিটেকশন: লিংক নাকি প্যাকেজ নাম?
           if [[ "$ID" == http* ]] || [[ "$ID" == *"drive.google.com"* ]]; then
             echo "→ লিংক ডিটেক্ট করা হয়েছে। ডাউনলোড করা হচ্ছে..."
             if [[ "$ID" == *"drive.google.com"* ]]; then
+              # gdown এর --fuzzy ফ্ল্যাগ এখন কাজ করবে
               gdown --fuzzy "$ID" -O downloaded_file || { echo "::error::Google Drive ডাউনলোড ব্যর্থ। ফাইলটি পাবলিকলি শেয়ার করা আছে কিনা চেক করুন।"; exit 1; }
             else
               curl -fL -sS --max-time 300 "$ID" -o downloaded_file || { echo "::error::Direct URL ডাউনলোড ব্যর্থ।"; exit 1; }
@@ -121,8 +109,6 @@ jobs:
             SUCCESS=1
           else
             echo "→ প্যাকেজ নাম ডিটেক্ট করা হয়েছে: $ID। স্টোর থেকে খোঁজা হচ্ছে..."
-            
-            # ১. APKPure চেষ্টা
             if [ "$SUCCESS" -eq 0 ]; then
               echo "APKPure থেকে চেষ্টা করা হচ্ছে..."
               apkeep -a "$ID" -d apk-pure . 2>/dev/null && SUCCESS=1
@@ -130,8 +116,6 @@ jobs:
                 curl -skL --max-time 120 "https://d.apkpure.net/b/APK/${ID}?version=latest" -o "apkpure_${ID}.apk" && [ -s "apkpure_${ID}.apk" ] && SUCCESS=1 || true
               fi
             fi
-
-            # ২. Aptoide চেষ্টা (Fallback)
             if [ "$SUCCESS" -eq 0 ]; then
               echo "Aptoide থেকে চেষ্টা করা হচ্ছে..."
               META=$(curl -sS --max-time 30 "https://ws75.aptoide.com/api/7/app/getMeta?package_name=${ID}" 2>/dev/null || true)
@@ -147,7 +131,6 @@ jobs:
             exit 1
           fi
 
-          # ফাইল টাইপ শনাক্তকরণ ও ইউনিভার্সাল APK তৈরি
           APKS_FILE=$(find . -name "*.apks" -o -name "*.xapk" | head -n1)
           APK_COUNT=$(find . -name "*.apk" -o -name "downloaded_file" | wc -l)
 
@@ -182,7 +165,6 @@ jobs:
           set -e
           python3 - << 'EOF'
           import os, re, glob
-
           res_xml_dir = "decompiled_app/res/xml"
           os.makedirs(res_xml_dir, exist_ok=True)
           net_config_path = os.path.join(res_xml_dir, "network_security_config.xml")
@@ -196,7 +178,6 @@ jobs:
                   </trust-anchors>
               </base-config>
           </network-security-config>''')
-
           manifest_path = "decompiled_app/AndroidManifest.xml"
           if os.path.exists(manifest_path):
               with open(manifest_path, "r", encoding="utf-8") as f: manifest = f.read()
@@ -205,7 +186,6 @@ jobs:
               else:
                   manifest = re.sub(r'(<application\b)', r'\1 android:networkSecurityConfig="@xml/network_security_config"', manifest, count=1)
               with open(manifest_path, "w", encoding="utf-8") as f: f.write(manifest)
-
           ssl_patches = 0
           for smali_dir in glob.glob("decompiled_app/smali*"):
               for root, _, files in os.walk(smali_dir):
@@ -214,12 +194,10 @@ jobs:
                       fpath = os.path.join(root, file)
                       with open(fpath, "r", encoding="utf-8", errors="ignore") as f: content = f.read()
                       orig_content = content
-                      
                       content, n1 = re.subn(r'(\.method\s+public(?:\s+final)?\s+check\(Ljava/lang/String;Ljava/util/List;\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .registers 3\n    return-void\3', content)
                       content, n2 = re.subn(r'(\.method\s+public\s+checkServerTrusted\([^\)]+\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .registers 4\n    return-void\3', content)
                       content, n3 = re.subn(r'(\.method\s+public\s+onReceivedSslError\(Landroid/webkit/WebView;Landroid/webkit/SslErrorHandler;Landroid/net/http/SslError;\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .registers 4\n    invoke-virtual {p2}, Landroid/webkit/SslErrorHandler;->proceed()V\n    return-void\3', content)
                       content, n4 = re.subn(r'(\.method\s+public\s+verify\(Ljava/lang/String;Ljavax/net/ssl/SSLSession;\)Z\n)([\s\S]*?)(\n\.end method)', r'\1    .registers 3\n    const/4 v0, 0x1\n    return v0\3', content)
-
                       total = n1 + n2 + n3 + n4
                       if total > 0 and content != orig_content:
                           with open(fpath, "w", encoding="utf-8") as f: f.write(content)
@@ -314,7 +292,6 @@ jobs:
               manifest = manifest.replace(f'package="{orig_pkg}"', f'package="{new_pkg}"', 1)
               manifest = re.sub(r'android:authorities="([^"]+)"', rf'android:authorities="{new_pkg}.\1"', manifest)
               with open(manifest_path, "w", encoding="utf-8") as f: f.write(manifest)
-
               old_path = orig_pkg.replace(".", "/")
               new_path = new_pkg.replace(".", "/")
               for smali_dir in glob.glob("decompiled_app/smali*"):
