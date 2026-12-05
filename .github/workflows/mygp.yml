@@ -431,243 +431,7 @@ jobs:
           print(f"[+] App icon updated for: {', '.join(icon_names)}")
           EOF
 
-      - name: Fix APKTOOL Dummy & Missing Resource Definitions
-        run: |
-          set -e
-          echo "🔧 ডামি/অসংজ্ঞায়িত রিসোর্স রেফারেন্স ঠিক করা হচ্ছে..."
-          python3 - << 'EOF'
-          import os, re, sys, glob
-          from collections import defaultdict
-
-          ROOT = "decompiled_app"
-          RES = os.path.join(ROOT, "res")
-          PUBLIC = os.path.join(RES, "values", "public.xml")
-          FIX_FILE = os.path.join(RES, "values", "apktool_dummy_fix.xml")
-          NS = 'xmlns:android="http://schemas.android.com/apk/res/android"'
-          NSA = NS + ' xmlns:app="http://schemas.android.com/apk/res-auto"'
-
-          FILE_TEMPLATES = {
-              "anim": '<set %s/>' % NS,
-              "animator": '<set %s/>' % NS,
-              "layout": '<FrameLayout %s android:layout_width="match_parent" android:layout_height="match_parent"/>' % NS,
-              "drawable": '<shape %s android:shape="rectangle"/>' % NS,
-              "menu": '<menu %s/>' % NS,
-              "xml": '<dummy-root %s/>' % NS,
-              "interpolator": '<accelerateDecelerateInterpolator %s/>' % NS,
-              "transition": '<changeBounds %s/>' % NS,
-              "navigation": '<navigation %s/>' % NSA,
-              "font": '<font-family %s/>' % NSA,
-          }
-          VALUE_TEMPLATES = {
-              "string": '<string name="{n}">APKTOOL_DUMMY</string>',
-              "color": '<color name="{n}">#00000000</color>',
-              "dimen": '<dimen name="{n}">0dp</dimen>',
-              "integer": '<integer name="{n}">0</integer>',
-              "bool": '<bool name="{n}">false</bool>',
-              "id": '<item type="id" name="{n}"/>',
-              "style": '<style name="{n}"/>',
-              "array": '<array name="{n}"/>',
-              "fraction": '<fraction name="{n}">100%</fraction>',
-              "attr": '<attr name="{n}" format="boolean|color|dimension|fraction|integer|reference|string"/>',
-              "plurals": '<plurals name="{n}"><item quantity="other">APKTOOL_DUMMY</item></plurals>',
-              "macro": '<macro name="{n}">@apktool_dummy_string</macro>',
-          }
-          FILE_TYPES = set(FILE_TEMPLATES) | {"mipmap", "raw"}
-          DUMMY_PREFIX = "APKTOOL_DUMMY"
-          HEX_RE = re.compile(r'0x[0-9a-fA-F]{8}')
-
-          if os.path.exists(FIX_FILE):
-              os.remove(FIX_FILE)
-
-          pinned = set(); id_owner = {}; type_slots = defaultdict(set); public_lines = []
-          if os.path.exists(PUBLIC):
-              with open(PUBLIC, "r", encoding="utf-8", errors="ignore") as f:
-                  public_lines = f.readlines()
-              for line in public_lines:
-                  m = re.search(r'<public\s+type="([^"]+)"\s+name="([^"]+)"\s+id="(0x[0-9a-fA-F]{8})"', line)
-                  if m:
-                      pinned.add((m.group(1), m.group(2)))
-                      id_owner[m.group(3).lower()] = (m.group(1), m.group(2))
-                      type_slots[m.group(1)].add(m.group(3).lower()[4:6])
-
-          defined = set()
-          open_tag_re = re.compile(r'<([A-Za-z0-9_]+)((?:[^<>"]|"[^"]*")*?)/?>')
-          name_attr_re = re.compile(r'name="([^"]+)"')
-          type_attr_re = re.compile(r'type="([^"]+)"')
-          for fp in glob.glob(os.path.join(RES, "values*", "*.xml")):
-              if os.path.basename(fp) == "public.xml": continue
-              try:
-                  with open(fp, "r", encoding="utf-8", errors="ignore") as f: txt = f.read()
-              except OSError:
-                  continue
-              for m in open_tag_re.finditer(txt):
-                  tag, attrs = m.group(1), m.group(2)
-                  nm = name_attr_re.search(attrs)
-                  if not nm or not nm.group(1): continue
-                  name = nm.group(1)
-                  if tag == "item":
-                      tm = type_attr_re.search(attrs)
-                      if tm: defined.add((tm.group(1), name))
-                  elif tag in VALUE_TEMPLATES:
-                      defined.add((tag, name))
-
-          xml_files = []
-          for dirpath, _, filenames in os.walk(ROOT):
-              for fn in filenames:
-                  if fn.endswith(".xml"): xml_files.append(os.path.join(dirpath, fn))
-
-          refs = set()
-          p_ref = re.compile(r'@(?!android:)([a-z0-9_.]+):([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
-          p_ref_np = re.compile(r'@(?!android:)([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
-          p_qmark = re.compile(r'\?(?!android:)([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
-          p_qmark_bare = re.compile(r'(?<![\w<])\?(?!xml\b)(?!android:)([a-zA-Z0-9_.]+)(?=[\s"<>&]|$)')
-          p_parent = re.compile(r'\bparent="([^"]*)"')
-          p_item_name = re.compile(r'<item\s+(?![^<>]*type=")(?![^<>]*name="android:)[^<>]*?name="([a-zA-Z0-9_.]+)"')
-          p_xmlns = re.compile(r'xmlns:([a-zA-Z0-9_.]+)="http://schemas\.android\.com/apk/res[^"]*"')
-          p_ns_attr = re.compile(r'(?:^|\s)([a-zA-Z0-9_.]+):([a-zA-Z0-9_.]+)=')
-
-          def add_ref(t, n):
-              if t and n and t != "android" and not t.startswith("android"):
-                  refs.add((t, n))
-
-          for fp in xml_files:
-              try:
-                  with open(fp, "r", encoding="utf-8", errors="ignore") as f: txt = f.read()
-              except OSError:
-                  continue
-              txt = txt.replace("@+id/", "@DEFGUARD/")
-              for m in p_ref.finditer(txt):
-                  if m.group(1) != "android": add_ref(m.group(2), m.group(3))
-              for m in p_ref_np.finditer(txt):
-                  add_ref(m.group(1), m.group(2))
-              for m in p_qmark.finditer(txt):
-                  add_ref(m.group(1), m.group(2))
-              for m in p_qmark_bare.finditer(txt):
-                  add_ref("attr", m.group(1))
-              for m in p_parent.finditer(txt):
-                  v = m.group(1)
-                  if not v or v.startswith("*") or v.startswith("@android:") or v.startswith("android:") or v.startswith("?"):
-                      continue
-                  if v.startswith("@"):
-                      rest = v[1:]
-                      if "/" in rest:
-                          t, _, n = rest.partition("/")
-                          add_ref(t, n)
-                      else:
-                          add_ref("style", rest)
-                  else:
-                      add_ref("style", v)
-              for m in p_item_name.finditer(txt):
-                  add_ref("attr", m.group(1))
-              ns_prefixes = set()
-              for m in p_xmlns.finditer(txt):
-                  if m.group(1) != "android": ns_prefixes.add(m.group(1))
-              if ns_prefixes:
-                  for m in p_ns_attr.finditer(txt):
-                      if m.group(1) in ns_prefixes:
-                          add_ref("attr", m.group(2))
-
-          sanitized = 0
-          for dirpath, _, filenames in os.walk(RES):
-              base = os.path.basename(dirpath).split("-")[0]
-              if base not in FILE_TEMPLATES: continue
-              for fn in filenames:
-                  if fn.startswith(DUMMY_PREFIX) and fn.endswith(".xml"):
-                      with open(os.path.join(dirpath, fn), "w", encoding="utf-8") as f:
-                          f.write('<?xml version="1.0" encoding="utf-8"?>\n' + FILE_TEMPLATES[base] + '\n')
-                      sanitized += 1
-
-          def ensure_public_pin(t, n):
-              if (t, n) in pinned: return
-              m = HEX_RE.search(n)
-              if not m: return
-              hid = m.group(0).lower(); slot = hid[4:6]
-              if hid in id_owner: return
-              if type_slots.get(t) and slot not in type_slots[t]: return
-              new_public.append('<public type="%s" name="%s" id="%s" />\n' % (t, n, hid))
-              pinned.add((t, n)); id_owner[hid] = (t, n); type_slots[t].add(slot)
-
-          def file_exists_for(t, n):
-              for d in glob.glob(os.path.join(RES, "*")):
-                  base = os.path.basename(d)
-                  if os.path.isdir(d) and (base == t or base.startswith(t + "-")):
-                      if glob.glob(os.path.join(d, glob.escape(n) + ".*")) or os.path.exists(os.path.join(d, n)):
-                          return True
-              return False
-
-          def write_file_def(t, n):
-              d = os.path.join(RES, t); os.makedirs(d, exist_ok=True)
-              ext = ".png" if t == "mipmap" else (".txt" if t == "raw" else ".xml")
-              fp = os.path.join(d, n + ext)
-              if t == "mipmap":
-                  from PIL import Image
-                  Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(fp, "PNG")
-              elif t == "raw":
-                  with open(fp, "wb") as f: f.write(b"APKTOOL_DUMMY")
-              else:
-                  with open(fp, "w", encoding="utf-8") as f:
-                      f.write('<?xml version="1.0" encoding="utf-8"?>\n' + FILE_TEMPLATES.get(t, '<dummy-root %s/>' % NS) + '\n')
-              created_files.append(t + "/" + n)
-
-          def write_value_def(t, n):
-              tpl = VALUE_TEMPLATES.get(t)
-              if tpl is None: return False
-              new_value_tags.append(tpl.format(n=n)); defined.add((t, n))
-              return True
-
-          new_public = []; new_value_tags = []; created_files = []
-          skipped = []
-          for t, n in sorted(refs):
-              if (t, n) in defined: continue
-              if file_exists_for(t, n):
-                  defined.add((t, n)); continue
-              if t in FILE_TYPES:
-                  write_file_def(t, n); ensure_public_pin(t, n); defined.add((t, n))
-              else:
-                  if write_value_def(t, n): ensure_public_pin(t, n)
-                  else: skipped.append(t + "/" + n)
-
-          for tag in [x for x in new_value_tags if x.startswith('<style name="')]:
-              n = tag.split('name="', 1)[1].split('"', 1)[0]
-              if "." not in n: continue
-              parts = n.split(".")
-              for i in range(1, len(parts)):
-                  ancestor = ".".join(parts[:i])
-                  if ("style", ancestor) not in defined and not file_exists_for("style", ancestor):
-                      new_value_tags.append('<style name="%s"/>' % ancestor)
-                      defined.add(("style", ancestor))
-
-          if new_value_tags:
-              if any(x.startswith("<macro") for x in new_value_tags):
-                  new_value_tags.insert(0, '<string name="apktool_dummy_string">APKTOOL_DUMMY</string>')
-              os.makedirs(os.path.dirname(FIX_FILE), exist_ok=True)
-              with open(FIX_FILE, "w", encoding="utf-8") as f:
-                  f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n')
-                  f.write('    <!-- Auto-generated definitions for references that had no definition -->\n')
-                  for tag in new_value_tags:
-                      f.write("    " + tag + "\n")
-                  f.write('</resources>\n')
-
-          if new_public and public_lines:
-              entry = "".join(new_public)
-              if public_lines[-1].strip() == "</resources>":
-                  public_lines = public_lines[:-1] + [entry] + ["</resources>\n"]
-              else:
-                  public_lines += [entry]
-              with open(PUBLIC, "w", encoding="utf-8") as f:
-                  f.writelines(public_lines)
-
-          print(f"[+] scanned {len(xml_files)} XML files")
-          print(f"[+] unresolved references found: {len(refs)}")
-          print(f"[+] value definitions created : {len(new_value_tags)}")
-          print(f"[+] file definitions created  : {len(created_files)}")
-          print(f"[+] dummy xml files sanitized : {sanitized}")
-          print(f"[+] public.xml pins added     : {len(new_public)}")
-          if skipped:
-              print(f"[!] skipped unknown types     : {skipped[:8]}{' ...' if len(skipped) > 8 else ''}")
-          EOF
-
-      - name: Ensure Uncompressed Resources & Assets
+      - name: Ensure resources.arsc Uncompressed
         run: |
           set -e
           python3 - << 'EOF'
@@ -676,32 +440,251 @@ jobs:
           if os.path.exists(yml_path):
               with open(yml_path, "r", encoding="utf-8") as f:
                   content = f.read()
-              extra = ["resources.arsc", "so", "dex", "xz", "zst", "zstd", "spk", "bin"]
               if "doNotCompress:" in content:
-                  to_add = "".join(f"- {ext}\n" for ext in extra if f"- {ext}\n" not in content)
-                  if to_add:
-                      content = content.replace("doNotCompress:\n", "doNotCompress:\n" + to_add, 1)
+                  if "resources.arsc" not in content:
+                      content = content.replace("doNotCompress:\n", "doNotCompress:\n- resources.arsc\n", 1)
               else:
-                  content += "\ndoNotCompress:\n" + "".join(f"- {ext}\n" for ext in extra)
+                  content += "\ndoNotCompress:\n- resources.arsc\n"
               with open(yml_path, "w", encoding="utf-8") as f:
                   f.write(content)
           EOF
 
-      - name: Rebuild APK
+      - name: Rebuild APK (Clean Build First, Dummy Fix Only on Failure)
         run: |
           set -e
-          echo "🔄 বিল্ড চেষ্টা ১: aapt2..."
+          echo "🔄 বিল্ড চেষ্টা ১: ক্লিন aapt2..."
           if java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
-            echo "✅ aapt2 দিয়ে বিল্ড সফল।"
+            echo "✅ ক্লিন aapt2 দিয়ে বিল্ড সফল।"
           else
-            echo "⚠️ aapt2 বিল্ড ফেইল। বিল্ড চেষ্টা ২: aapt2 (--no-crunch)..."
+            echo "⚠️ ক্লিন বিল্ড ফেইল। ডামি/অসংজ্ঞায়িত রিসোর্স ফিক্স চালানো হচ্ছে..."
             rm -f modded_unsigned.apk
-            if java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2 --no-crunch; then
-              echo "✅ aapt2 (--no-crunch) দিয়ে বিল্ড সফল।"
+            python3 - << 'EOF'
+            import os, re, glob
+            from collections import defaultdict
+
+            ROOT = "decompiled_app"
+            RES = os.path.join(ROOT, "res")
+            PUBLIC = os.path.join(RES, "values", "public.xml")
+            FIX_FILE = os.path.join(RES, "values", "apktool_dummy_fix.xml")
+            NS = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+            NSA = NS + ' xmlns:app="http://schemas.android.com/apk/res-auto"'
+
+            FILE_TEMPLATES = {
+                "anim": '<set %s/>' % NS,
+                "animator": '<set %s/>' % NS,
+                "layout": '<FrameLayout %s android:layout_width="match_parent" android:layout_height="match_parent"/>' % NS,
+                "drawable": '<shape %s android:shape="rectangle"/>' % NS,
+                "menu": '<menu %s/>' % NS,
+                "xml": '<dummy-root %s/>' % NS,
+                "interpolator": '<accelerateDecelerateInterpolator %s/>' % NS,
+                "transition": '<changeBounds %s/>' % NS,
+                "navigation": '<navigation %s/>' % NSA,
+                "font": '<font-family %s/>' % NSA,
+            }
+            VALUE_TEMPLATES = {
+                "string": '<string name="{n}">APKTOOL_DUMMY</string>',
+                "color": '<color name="{n}">#00000000</color>',
+                "dimen": '<dimen name="{n}">0dp</dimen>',
+                "integer": '<integer name="{n}">0</integer>',
+                "bool": '<bool name="{n}">false</bool>',
+                "id": '<item type="id" name="{n}"/>',
+                "style": '<style name="{n}"/>',
+                "array": '<array name="{n}"/>',
+                "fraction": '<fraction name="{n}">100%</fraction>',
+                "attr": '<attr name="{n}" format="boolean|color|dimension|fraction|integer|reference|string"/>',
+                "plurals": '<plurals name="{n}"><item quantity="other">APKTOOL_DUMMY</item></plurals>',
+                "macro": '<macro name="{n}">@apktool_dummy_string</macro>',
+            }
+            FILE_TYPES = set(FILE_TEMPLATES) | {"mipmap", "raw"}
+            DUMMY_PREFIX = "APKTOOL_DUMMY"
+            HEX_RE = re.compile(r'0x[0-9a-fA-F]{8}')
+
+            if os.path.exists(FIX_FILE):
+                os.remove(FIX_FILE)
+
+            pinned = set(); id_owner = {}; type_slots = defaultdict(set); public_lines = []
+            if os.path.exists(PUBLIC):
+                with open(PUBLIC, "r", encoding="utf-8", errors="ignore") as f:
+                    public_lines = f.readlines()
+                for line in public_lines:
+                    m = re.search(r'<public\s+type="([^"]+)"\s+name="([^"]+)"\s+id="(0x[0-9a-fA-F]{8})"', line)
+                    if m:
+                        pinned.add((m.group(1), m.group(2)))
+                        id_owner[m.group(3).lower()] = (m.group(1), m.group(2))
+                        type_slots[m.group(1)].add(m.group(3).lower()[4:6])
+
+            defined = set()
+            open_tag_re = re.compile(r'<([A-Za-z0-9_]+)((?:[^<>"]|"[^"]*")*?)/?>')
+            name_attr_re = re.compile(r'name="([^"]+)"')
+            type_attr_re = re.compile(r'type="([^"]+)"')
+            for fp in glob.glob(os.path.join(RES, "values*", "*.xml")):
+                if os.path.basename(fp) == "public.xml": continue
+                try:
+                    with open(fp, "r", encoding="utf-8", errors="ignore") as f: txt = f.read()
+                except OSError:
+                    continue
+                for m in open_tag_re.finditer(txt):
+                    tag, attrs = m.group(1), m.group(2)
+                    nm = name_attr_re.search(attrs)
+                    if not nm or not nm.group(1): continue
+                    name = nm.group(1)
+                    if tag == "item":
+                        tm = type_attr_re.search(attrs)
+                        if tm: defined.add((tm.group(1), name))
+                    elif tag in VALUE_TEMPLATES:
+                        defined.add((tag, name))
+
+            xml_files = []
+            for dirpath, _, filenames in os.walk(ROOT):
+                for fn in filenames:
+                    if fn.endswith(".xml"): xml_files.append(os.path.join(dirpath, fn))
+
+            refs = set()
+            p_ref = re.compile(r'@(?!android:)([a-z0-9_.]+):([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
+            p_ref_np = re.compile(r'@(?!android:)([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
+            p_qmark = re.compile(r'\?(?!android:)([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
+            p_qmark_bare = re.compile(r'(?<![\w<])\?(?!xml\b)(?!android:)([a-zA-Z0-9_.]+)(?=[\s"<>&]|$)')
+            p_parent = re.compile(r'\bparent="([^"]*)"')
+            p_item_name = re.compile(r'<item\s+(?![^<>]*type=")(?![^<>]*name="android:)[^<>]*?name="([a-zA-Z0-9_.]+)"')
+            p_xmlns = re.compile(r'xmlns:([a-zA-Z0-9_.]+)="http://schemas\.android\.com/apk/res[^"]*"')
+            p_ns_attr = re.compile(r'(?:^|\s)([a-zA-Z0-9_.]+):([a-zA-Z0-9_.]+)=')
+
+            def add_ref(t, n):
+                if t and n and t != "android" and not t.startswith("android"):
+                    refs.add((t, n))
+
+            for fp in xml_files:
+                try:
+                    with open(fp, "r", encoding="utf-8", errors="ignore") as f: txt = f.read()
+                except OSError:
+                    continue
+                txt = txt.replace("@+id/", "@DEFGUARD/")
+                for m in p_ref.finditer(txt):
+                    if m.group(1) != "android": add_ref(m.group(2), m.group(3))
+                for m in p_ref_np.finditer(txt):
+                    add_ref(m.group(1), m.group(2))
+                for m in p_qmark.finditer(txt):
+                    add_ref(m.group(1), m.group(2))
+                for m in p_qmark_bare.finditer(txt):
+                    add_ref("attr", m.group(1))
+                for m in p_parent.finditer(txt):
+                    v = m.group(1)
+                    if not v or v.startswith("*") or v.startswith("@android:") or v.startswith("android:") or v.startswith("?"):
+                        continue
+                    if v.startswith("@"):
+                        rest = v[1:]
+                        if "/" in rest:
+                            t, _, n = rest.partition("/")
+                            add_ref(t, n)
+                        else:
+                            add_ref("style", rest)
+                    else:
+                        add_ref("style", v)
+                for m in p_item_name.finditer(txt):
+                    add_ref("attr", m.group(1))
+                ns_prefixes = set()
+                for m in p_xmlns.finditer(txt):
+                    if m.group(1) != "android": ns_prefixes.add(m.group(1))
+                if ns_prefixes:
+                    for m in p_ns_attr.finditer(txt):
+                        if m.group(1) in ns_prefixes:
+                            add_ref("attr", m.group(2))
+
+            for dirpath, _, filenames in os.walk(RES):
+                base = os.path.basename(dirpath).split("-")[0]
+                if base not in FILE_TEMPLATES: continue
+                for fn in filenames:
+                    if fn.startswith(DUMMY_PREFIX) and fn.endswith(".xml"):
+                        with open(os.path.join(dirpath, fn), "w", encoding="utf-8") as f:
+                            f.write('<?xml version="1.0" encoding="utf-8"?>\n' + FILE_TEMPLATES[base] + '\n')
+
+            def ensure_public_pin(t, n):
+                if (t, n) in pinned: return
+                m = HEX_RE.search(n)
+                if not m: return
+                hid = m.group(0).lower(); slot = hid[4:6]
+                if hid in id_owner: return
+                if type_slots.get(t) and slot not in type_slots[t]: return
+                new_public.append('<public type="%s" name="%s" id="%s" />\n' % (t, n, hid))
+                pinned.add((t, n)); id_owner[hid] = (t, n); type_slots[t].add(slot)
+
+            def file_exists_for(t, n):
+                for d in glob.glob(os.path.join(RES, "*")):
+                    base = os.path.basename(d)
+                    if os.path.isdir(d) and (base == t or base.startswith(t + "-")):
+                        if glob.glob(os.path.join(d, glob.escape(n) + ".*")) or os.path.exists(os.path.join(d, n)):
+                            return True
+                return False
+
+            def write_file_def(t, n):
+                d = os.path.join(RES, t); os.makedirs(d, exist_ok=True)
+                ext = ".png" if t == "mipmap" else (".txt" if t == "raw" else ".xml")
+                fp = os.path.join(d, n + ext)
+                if t == "mipmap":
+                    from PIL import Image
+                    Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(fp, "PNG")
+                elif t == "raw":
+                    with open(fp, "wb") as f: f.write(b"APKTOOL_DUMMY")
+                else:
+                    with open(fp, "w", encoding="utf-8") as f:
+                        f.write('<?xml version="1.0" encoding="utf-8"?>\n' + FILE_TEMPLATES.get(t, '<dummy-root %s/>' % NS) + '\n')
+
+            def write_value_def(t, n):
+                tpl = VALUE_TEMPLATES.get(t)
+                if tpl is None: return False
+                new_value_tags.append(tpl.format(n=n)); defined.add((t, n))
+                return True
+
+            new_public = []; new_value_tags = []
+            for t, n in sorted(refs):
+                if (t, n) in defined: continue
+                if file_exists_for(t, n):
+                    defined.add((t, n)); continue
+                if t in FILE_TYPES:
+                    write_file_def(t, n); ensure_public_pin(t, n); defined.add((t, n))
+                else:
+                    if write_value_def(t, n): ensure_public_pin(t, n)
+
+            for tag in [x for x in new_value_tags if x.startswith('<style name="')]:
+                n = tag.split('name="', 1)[1].split('"', 1)[0]
+                if "." not in n: continue
+                parts = n.split(".")
+                for i in range(1, len(parts)):
+                    ancestor = ".".join(parts[:i])
+                    if ("style", ancestor) not in defined and not file_exists_for("style", ancestor):
+                        new_value_tags.append('<style name="%s"/>' % ancestor)
+                        defined.add(("style", ancestor))
+
+            if new_value_tags:
+                if any(x.startswith("<macro") for x in new_value_tags):
+                    new_value_tags.insert(0, '<string name="apktool_dummy_string">APKTOOL_DUMMY</string>')
+                os.makedirs(os.path.dirname(FIX_FILE), exist_ok=True)
+                with open(FIX_FILE, "w", encoding="utf-8") as f:
+                    f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n')
+                    for tag in new_value_tags:
+                        f.write("    " + tag + "\n")
+                    f.write('</resources>\n')
+
+            if new_public and public_lines:
+                entry = "".join(new_public)
+                if public_lines[-1].strip() == "</resources>":
+                    public_lines = public_lines[:-1] + [entry] + ["</resources>\n"]
+                else:
+                    public_lines += [entry]
+                with open(PUBLIC, "w", encoding="utf-8") as f:
+                    f.writelines(public_lines)
+            EOF
+
+            if java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
+              echo "✅ ডামি ফিক্স + aapt2 দিয়ে বিল্ড সফল।"
             else
-              echo "⚠️ aapt2 ফেইল। বিল্ড চেষ্টা ৩: aapt1..."
               rm -f modded_unsigned.apk
-              java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt1
+              if java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2 --no-crunch; then
+                echo "✅ aapt2 (--no-crunch) দিয়ে বিল্ড সফল।"
+              else
+                rm -f modded_unsigned.apk
+                java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt1
+              fi
             fi
           fi
           test -s modded_unsigned.apk || { echo "::error::APK রি-বিল্ড সম্পূর্ণ ব্যর্থ।"; exit 1; }
