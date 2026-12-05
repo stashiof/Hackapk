@@ -727,7 +727,40 @@ jobs:
           java -Xmx2g -jar tools_cache/uber-apk-signer.jar -a "$FINAL_APK" --onlyVerify
           echo "✅ APK সাইনিং ও ZIP ভেরিফিকেশন সফল।"
 
-      - name: Upload Final APK
+      - name: Automated APK Sanity & Structure Test
+        run: |
+          set -e
+          FINAL_APK=$(find output_signed -name "*.apk" | head -n1)
+          {
+            echo "=== Automated APK Test Report ==="
+            echo "File: $FINAL_APK"
+            echo "Size: $(du -h "$FINAL_APK" | cut -f1)"
+            echo ""
+            echo "[1] ZIP Integrity:"
+            unzip -t "$FINAL_APK" | tail -n 5
+            echo ""
+            echo "[2] Core Entries (Manifest, DEX, Resources):"
+            unzip -l "$FINAL_APK" | grep -E "AndroidManifest\.xml|classes.*\.dex|resources\.arsc" || true
+            AAPT2=$(find /usr/local/lib/android/sdk/build-tools -name "aapt2" 2>/dev/null | sort -V | tail -n1)
+            if [ -n "$AAPT2" ]; then
+              echo ""
+              echo "[3] aapt2 Badging Check:"
+              "$AAPT2" dump badging "$FINAL_APK" | grep -E "package:|launchable-activity:|sdkVersion:|targetSdkVersion:" || true
+            fi
+          } > test_report.txt
+          cat test_report.txt
+          unzip -l "$FINAL_APK" | grep -q "AndroidManifest\.xml" || { echo "::error::AndroidManifest.xml অনুপস্থিত।"; exit 1; }
+          unzip -l "$FINAL_APK" | grep -qE "classes.*\.dex" || { echo "::error::কোনো DEX ফাইল পাওয়া যায়নি।"; exit 1; }
+          echo "✅ অটোমেটিক স্ট্রাকচার টেস্ট পাস হয়েছে। এখন ফাইল ডাউনলোড করা যাবে।"
+
+      - name: Upload Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: APK-Test-Report
+          path: test_report.txt
+
+      - name: Upload Final APK (Only After Test Passes)
         uses: actions/upload-artifact@v4
         with:
           name: Ultimate-Modded-APK
