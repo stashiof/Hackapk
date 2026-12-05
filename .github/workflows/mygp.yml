@@ -8,10 +8,15 @@ on:
         required: true
         type: string
       bypass_ssl:
-        description: 'SSL Pinning ও Network Security Config বাইপাস করবেন?'
+        description: 'Reqable / Proxy-র জন্য Network Security Config (User CA) যোগ করবেন?'
         required: true
         type: boolean
         default: true
+      aggressive_ssl_bypass:
+        description: 'অ্যাডভান্সড Smali SSL Pinning বাইপাস করবেন? (প্রয়োজন না হলে false রাখুন)'
+        required: true
+        type: boolean
+        default: false
       bypass_secure:
         description: 'FLAG_SECURE (স্ক্রিনশট ব্লকিং) বাইপাস করবেন?'
         required: true
@@ -206,12 +211,12 @@ jobs:
                   f.write(manifest)
           EOF
 
-      - name: Patch Network Security Config & SSL Pinning
+      - name: Add Network Security Config for Reqable (User CA)
         if: ${{ github.event.inputs.bypass_ssl == 'true' }}
         run: |
           set -e
           python3 - << 'EOF'
-          import os, re, glob
+          import os, re
           res_xml_dir = "decompiled_app/res/xml"
           os.makedirs(res_xml_dir, exist_ok=True)
           net_config_path = os.path.join(res_xml_dir, "network_security_config.xml")
@@ -227,15 +232,30 @@ jobs:
           </network-security-config>''')
           manifest_path = "decompiled_app/AndroidManifest.xml"
           if os.path.exists(manifest_path):
-              with open(manifest_path, "r", encoding="utf-8") as f: manifest = f.read()
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  manifest = f.read()
               if 'android:networkSecurityConfig=' in manifest:
                   manifest = re.sub(r'android:networkSecurityConfig="[^"]*"', 'android:networkSecurityConfig="@xml/network_security_config"', manifest)
               else:
                   manifest = re.sub(r'(<application\b)', r'\1 android:networkSecurityConfig="@xml/network_security_config"', manifest, count=1)
-              with open(manifest_path, "w", encoding="utf-8") as f: f.write(manifest)
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(manifest)
+          print("[+] Reqable-compatible network_security_config.xml applied (System + User CA trusted).")
+          EOF
+
+      - name: Patch Smali SSL Pinning (Optional Advanced)
+        if: ${{ github.event.inputs.aggressive_ssl_bypass == 'true' }}
+        run: |
+          set -e
+          python3 - << 'EOF'
+          import os, re, glob
           ssl_patches = 0
+          skip_prefixes = ("androidx/", "com/google/android/gms/", "org/conscrypt/", "javax/")
           for smali_dir in glob.glob("decompiled_app/smali*"):
               for root, _, files in os.walk(smali_dir):
+                  rel_root = os.path.relpath(root, smali_dir).replace("\\", "/")
+                  if rel_root.startswith(skip_prefixes):
+                      continue
                   for file in files:
                       if not file.endswith(".smali"): continue
                       fpath = os.path.join(root, file)
@@ -249,7 +269,7 @@ jobs:
                       if total > 0 and content != orig_content:
                           with open(fpath, "w", encoding="utf-8") as f: f.write(content)
                           ssl_patches += total
-          print(f"[+] SSL Bypass Applied: {ssl_patches}")
+          print(f"[+] Advanced Smali SSL Bypass Applied: {ssl_patches}")
           EOF
 
       - name: Patch Installer Verification
