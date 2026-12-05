@@ -21,12 +21,12 @@ on:
         description: 'FLAG_SECURE (স্ক্রিনশট ব্লকিং) বাইপাস করবেন?'
         required: true
         type: boolean
-        default: true
+        default: false
       spoof_installer:
         description: 'Installer ভেরিফিকেশন বাইপাস করবেন?'
         required: true
         type: boolean
-        default: true
+        default: false
       clone_app:
         description: 'অ্যাপ ক্লোন করবেন? (প্যাকেজ নাম পরিবর্তন হবে)'
         required: true
@@ -188,15 +188,24 @@ jobs:
           echo "✅ বৈধ universal.apk প্রস্তুত হয়েছে।"
 
       - name: Decompile APK
+        env:
+          NEED_SMALI: ${{ github.event.inputs.bypass_secure == 'true' || github.event.inputs.spoof_installer == 'true' || github.event.inputs.aggressive_ssl_bypass == 'true' }}
         run: |
           set -e
-          java -Xmx4g -jar tools_cache/apktool.jar d universal.apk -o decompiled_app -f
-          if [ ! -d "decompiled_app/smali" ] && [ ! -d "decompiled_app/smali_classes2" ]; then
-            echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে।"
-            exit 1
+          if [ "$NEED_SMALI" = "true" ]; then
+            echo "→ Smali প্যাচের জন্য সম্পূর্ণ ডিকম্পাইল করা হচ্ছে..."
+            java -Xmx4g -jar tools_cache/apktool.jar d universal.apk -o decompiled_app -f
+            if [ ! -d "decompiled_app/smali" ] && [ ! -d "decompiled_app/smali_classes2" ]; then
+              echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে।"
+              exit 1
+            fi
+          else
+            echo "→ DEX অক্ষুণ্ণ রেখে (-s) নিরাপদ ডিকম্পাইল করা হচ্ছে..."
+            java -Xmx4g -jar tools_cache/apktool.jar d -s universal.apk -o decompiled_app -f
+            test -f "decompiled_app/AndroidManifest.xml" || { echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে।"; exit 1; }
           fi
 
-      - name: Fix Split & Native Lib Manifest Flags
+      - name: Fix Split Manifest Flag
         run: |
           set -e
           python3 - << 'EOF'
@@ -206,7 +215,6 @@ jobs:
               with open(manifest_path, "r", encoding="utf-8") as f:
                   manifest = f.read()
               manifest = re.sub(r'\s*android:isSplitRequired="true"', '', manifest)
-              manifest = manifest.replace('android:extractNativeLibs="false"', 'android:extractNativeLibs="true"')
               with open(manifest_path, "w", encoding="utf-8") as f:
                   f.write(manifest)
           EOF
@@ -357,7 +365,6 @@ jobs:
               orig_pkg = m.group(1)
               new_pkg = orig_pkg + ".clone"
 
-              # আপেক্ষিক ক্লাস নাম (.MainActivity) পূর্ণ নামে রূপান্তর করা যাতে smali না সরিয়েও অ্যাপ ক্র্যাশ না করে
               def qualify_class(match):
                   tag, prefix, cls = match.group(1), match.group(2), match.group(3)
                   if cls.startswith("."):
@@ -373,7 +380,6 @@ jobs:
                   flags=re.DOTALL
               )
 
-              # ম্যানিফেস্ট প্যাকেজ, authorities এবং কাস্টম permission আপডেট (smali ও JNI অক্ষুণ্ণ রেখে)
               manifest = manifest.replace('package="%s"' % orig_pkg, 'package="%s"' % new_pkg, 1)
               manifest = re.sub(r'\s*android:sharedUserId="[^"]*"', '', manifest)
               manifest = re.sub(
@@ -387,7 +393,7 @@ jobs:
                   manifest
               )
               with open(manifest_path, "w", encoding="utf-8") as f: f.write(manifest)
-              print(f"[+] Cloned manifest package: {orig_pkg} -> {new_pkg} (smali & JNI preserved)")
+              print(f"[+] Cloned manifest package: {orig_pkg} -> {new_pkg} (DEX & JNI preserved)")
           EOF
 
       - name: Change App Icon
@@ -661,7 +667,7 @@ jobs:
               print(f"[!] skipped unknown types     : {skipped[:8]}{' ...' if len(skipped) > 8 else ''}")
           EOF
 
-      - name: Ensure Android 11+ Uncompressed Resources
+      - name: Ensure Uncompressed Resources & Assets
         run: |
           set -e
           python3 - << 'EOF'
@@ -670,13 +676,13 @@ jobs:
           if os.path.exists(yml_path):
               with open(yml_path, "r", encoding="utf-8") as f:
                   content = f.read()
+              extra = ["resources.arsc", "so", "dex", "xz", "zst", "zstd", "spk", "bin"]
               if "doNotCompress:" in content:
-                  if "resources.arsc" not in content:
-                      content = content.replace("doNotCompress:\n", "doNotCompress:\n- resources.arsc\n", 1)
-                  if "- so\n" not in content and "- .so\n" not in content:
-                      content = content.replace("doNotCompress:\n", "doNotCompress:\n- so\n", 1)
+                  to_add = "".join(f"- {ext}\n" for ext in extra if f"- {ext}\n" not in content)
+                  if to_add:
+                      content = content.replace("doNotCompress:\n", "doNotCompress:\n" + to_add, 1)
               else:
-                  content += "\ndoNotCompress:\n- resources.arsc\n- so\n"
+                  content += "\ndoNotCompress:\n" + "".join(f"- {ext}\n" for ext in extra)
               with open(yml_path, "w", encoding="utf-8") as f:
                   f.write(content)
           EOF
