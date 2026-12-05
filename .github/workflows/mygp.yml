@@ -69,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tools_cache
-          key: apk-mod-tools-v8-${{ runner.os }}
+          key: apk-mod-tools-v9-${{ runner.os }}
 
       - name: Install Tools
         run: |
@@ -98,6 +98,7 @@ jobs:
           ID: ${{ github.event.inputs.app_identifier }}
         run: |
           set -e
+          rm -rf download_work universal.apk split_bundle.apks
           mkdir -p download_work
           cd download_work
           SUCCESS=0
@@ -154,7 +155,7 @@ jobs:
           fi
 
           if [ "$SUCCESS" -eq 0 ]; then
-            echo "::error::অ্যাপটি ডাউনলোড করা সম্ভব হয়নি (অথবা স্টোর থেকে বৈধ APK পাওয়া যায়নি)। সরাসরি Google Drive বা Direct APK লিংক ব্যবহার করুন।"
+            echo "::error::অ্যাপটি ডাউনলোড করা সম্ভব হয়নি। সরাসরি Google Drive বা Direct APK লিংক ব্যবহার করুন।"
             exit 1
           fi
 
@@ -162,15 +163,15 @@ jobs:
           APK_COUNT=$(find . -name "*.apk" -o -name "downloaded_file" | wc -l)
 
           if [ -n "$APKS_FILE" ]; then
-            java -Xmx4g -jar ../tools_cache/APKEditor.jar m -i "$APKS_FILE" -o ../universal.apk
+            java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i "$APKS_FILE" -o ../universal.apk
           elif [ "$APK_COUNT" -gt 1 ]; then
             zip -q -r ../split_bundle.apks $(find . -name "*.apk")
-            java -Xmx4g -jar ../tools_cache/APKEditor.jar m -i ../split_bundle.apks -o ../universal.apk
+            java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i ../split_bundle.apks -o ../universal.apk
           elif [ -f "downloaded_file" ]; then
             if unzip -l downloaded_file 2>/dev/null | grep -qE '\.apk($|[[:space:]])'; then
               echo "→ ফাইলটি একটি বান্ডেল (XAPK/APKS)। মার্জ করা হচ্ছে..."
               cp downloaded_file bundle.apks
-              java -Xmx4g -jar ../tools_cache/APKEditor.jar m -i bundle.apks -o ../universal.apk
+              java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i bundle.apks -o ../universal.apk
             else
               mv downloaded_file ../universal.apk
             fi
@@ -181,29 +182,33 @@ jobs:
             exit 1
           fi
 
-          if ! is_valid_zip ../universal.apk; then
+          cd ..
+          rm -rf download_work split_bundle.apks
+          if ! is_valid_zip universal.apk; then
             echo "::error::তৈরি হওয়া universal.apk ফাইলটি বৈধ ZIP/APK নয়।"
             exit 1
           fi
-          echo "✅ বৈধ universal.apk প্রস্তুত হয়েছে।"
+          echo "✅ বৈধ universal.apk প্রস্তুত হয়েছে ($(du -h universal.apk | cut -f1))."
 
       - name: Decompile APK
         env:
           NEED_SMALI: ${{ github.event.inputs.bypass_secure == 'true' || github.event.inputs.spoof_installer == 'true' || github.event.inputs.aggressive_ssl_bypass == 'true' }}
         run: |
           set -e
+          rm -rf decompiled_app
           if [ "$NEED_SMALI" = "true" ]; then
             echo "→ Smali প্যাচের জন্য সম্পূর্ণ ডিকম্পাইল করা হচ্ছে..."
-            java -Xmx4g -jar tools_cache/apktool.jar d universal.apk -o decompiled_app -f
+            java -Xmx5g -jar tools_cache/apktool.jar d universal.apk -o decompiled_app -f
             if [ ! -d "decompiled_app/smali" ] && [ ! -d "decompiled_app/smali_classes2" ]; then
               echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে।"
               exit 1
             fi
           else
             echo "→ DEX অক্ষুণ্ণ রেখে (-s) নিরাপদ ডিকম্পাইল করা হচ্ছে..."
-            java -Xmx4g -jar tools_cache/apktool.jar d -s universal.apk -o decompiled_app -f
+            java -Xmx5g -jar tools_cache/apktool.jar d -s universal.apk -o decompiled_app -f
             test -f "decompiled_app/AndroidManifest.xml" || { echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে।"; exit 1; }
           fi
+          rm -f universal.apk
 
       - name: Fix Split Manifest Flag
         run: |
@@ -403,6 +408,7 @@ jobs:
           ICON_URL: ${{ github.event.inputs.icon_url }}
         run: |
           set -e
+          test -n "$ICON_URL" || { echo "::error::change_icon চালু থাকলে icon_url দিতে হবে।"; exit 1; }
           curl -fL -sS "$ICON_URL" -o app_icon_raw
           python3 - << 'EOF'
           import os, glob, re
@@ -490,7 +496,7 @@ jobs:
               "fraction": '<fraction name="{n}">100%</fraction>',
               "attr": '<attr name="{n}" format="boolean|color|dimension|fraction|integer|reference|string"/>',
               "plurals": '<plurals name="{n}"><item quantity="other">APKTOOL_DUMMY</item></plurals>',
-              "macro": '<macro name="{n}">@apktool_dummy_string</macro>',
+              "macro": '<macro name="{n}">@string/apktool_dummy_string</macro>',
           }
           FILE_TYPES = set(FILE_TEMPLATES) | {"mipmap", "raw"}
           DUMMY_PREFIX = "APKTOOL_DUMMY"
@@ -676,21 +682,21 @@ jobs:
         run: |
           set -e
           echo "🔄 বিল্ড চেষ্টা ১: ক্লিন aapt2..."
-          if java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
+          if java -Xmx5g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
             echo "✅ ক্লিন aapt2 দিয়ে বিল্ড সফল।"
           else
             echo "⚠️ ক্লিন বিল্ড ফেইল। ডামি/অসংজ্ঞায়িত রিসোর্স ফিক্স চালানো হচ্ছে..."
             rm -f modded_unsigned.apk
             python3 fix_dummy_res.py
-            if java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
+            if java -Xmx5g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
               echo "✅ ডামি ফিক্স + aapt2 দিয়ে বিল্ড সফল।"
             else
               rm -f modded_unsigned.apk
-              if java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2 --no-crunch; then
+              if java -Xmx5g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2 --no-crunch; then
                 echo "✅ aapt2 (--no-crunch) দিয়ে বিল্ড সফল।"
               else
                 rm -f modded_unsigned.apk
-                java -Xmx4g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt1
+                java -Xmx5g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt1
               fi
             fi
           fi
