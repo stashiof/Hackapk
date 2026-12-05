@@ -30,7 +30,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tools_cache
-          key: reqable-apk-tools-v2-${{ runner.os }}
+          key: reqable-apk-tools-v3-${{ runner.os }}
 
       - name: Install Tools
         run: |
@@ -50,7 +50,7 @@ jobs:
             chmod +x tools_cache/apkeep
           fi
 
-      - name: Download & Merge APK
+      - name: Download & Prepare Single APK
         env:
           ID: ${{ github.event.inputs.app_identifier }}
         run: |
@@ -117,7 +117,7 @@ jobs:
           is_valid_zip base_app.apk || { echo "::error::base_app.apk করাপ্টেড।"; exit 1; }
           echo "✅ base_app.apk প্রস্তুত ($(du -h base_app.apk | cut -f1))."
 
-      - name: Inject Reqable Network Security Config (Safe ZIP Mode)
+      - name: Patch Network Security Config via APKEditor
         if: ${{ github.event.inputs.bypass_ssl == 'true' }}
         run: |
           set -e
@@ -126,7 +126,7 @@ jobs:
           test -n "$AAPT2" || { echo "::error::aapt2 পাওয়া যায়নি।"; exit 1; }
           test -n "$ANDROID_JAR" || { echo "::error::android.jar পাওয়া যায়নি।"; exit 1; }
 
-          rm -rf reqable_work
+          rm -rf apkeditor_work reqable_work
           mkdir -p reqable_work/res/xml reqable_work/extracted
 
           cat << 'EOF' > reqable_work/res/xml/network_security_config.xml
@@ -158,13 +158,44 @@ jobs:
           unzip -q reqable_work/res_pkg.apk "res/xml/network_security_config.xml" -d reqable_work/extracted
           test -s reqable_work/extracted/res/xml/network_security_config.xml || { echo "::error::compiled network_security_config.xml তৈরি হয়নি।"; exit 1; }
 
-          # পুরোনো সিগনেচার/মেটা ফাইল মুছে নিরাপদভাবে XML ফাইল ইনজেক্ট করা হচ্ছে
-          zip -qd base_app.apk "META-INF/*" || true
-          (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
+          # APKEditor দিয়ে ডিকম্পাইল করে XML ম্যানিফেস্টে networkSecurityConfig যুক্ত করার চেষ্টা
+          if java -Xmx5g -jar tools_cache/APKEditor.jar d -i base_app.apk -o apkeditor_work/dec; then
+            MANIFEST_XML="apkeditor_work/dec/AndroidManifest.xml"
+            if [ -f "$MANIFEST_XML" ]; then
+              python3 - << 'EOF'
+              import os, re
+              p = "apkeditor_work/dec/AndroidManifest.xml"
+              with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                  txt = f.read()
+              if 'android:networkSecurityConfig=' in txt:
+                  txt = re.sub(r'android:networkSecurityConfig="[^"]*"', 'android:networkSecurityConfig="@xml/network_security_config"', txt)
+              else:
+                  txt = re.sub(r'(<application\b)', r'\1 android:networkSecurityConfig="@xml/network_security_config"', txt, count=1)
+              txt = txt.replace('android:usesCleartextTraffic="false"', 'android:usesCleartextTraffic="true"')
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              EOF
+              mkdir -p apkeditor_work/dec/res/xml
+              cp reqable_work/extracted/res/xml/network_security_config.xml apkeditor_work/dec/res/xml/network_security_config.xml
+              if java -Xmx5g -jar tools_cache/APKEditor.jar b -i apkeditor_work/dec -o base_app_patched.apk && unzip -tqq base_app_patched.apk >/dev/null 2>&1; then
+                mv base_app_patched.apk base_app.apk
+                echo "✅ APKEditor দিয়ে ম্যানিফেস্ট ও network_security_config সফলভাবে বিল্ড হয়েছে।"
+              else
+                echo "⚠️ APKEditor রি-বিল্ডে সমস্যা হয়েছে, নিরাপদ ZIP-inject ফ Fallback ব্যবহার করা হচ্ছে..."
+                zip -qd base_app.apk "META-INF/*" || true
+                (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
+              fi
+            else
+              zip -qd base_app.apk "META-INF/*" || true
+              (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
+            fi
+          else
+            echo "⚠️ APKEditor ডিকম্পাইল সম্ভব হয়নি, নিরাপদ ZIP-inject ফ Fallback ব্যবহার করা হচ্ছে..."
+            zip -qd base_app.apk "META-INF/*" || true
+            (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
+          fi
 
-          unzip -tqq base_app.apk || { echo "::error::ইনজেকশনের পর base_app.apk করাপ্টেড হয়ে গেছে।"; exit 1; }
-          rm -rf reqable_work
-          echo "✅ res/xml/network_security_config.xml নিরাপদভাবে APK-এ যুক্ত হয়েছে।"
+          rm -rf apkeditor_work reqable_work
 
       - name: Sign & Verify APK
         env:
