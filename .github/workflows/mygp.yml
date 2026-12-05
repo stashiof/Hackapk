@@ -20,7 +20,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Java & Python
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
@@ -30,7 +30,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tools_cache
-          key: reqable-apk-tools-v4-${{ runner.os }}
+          key: reqable-apk-tools-v5-${{ runner.os }}
 
       - name: Install Tools
         run: |
@@ -41,6 +41,9 @@ jobs:
           mkdir -p tools_cache
           if [ ! -f tools_cache/APKEditor.jar ]; then
             wget -q -O tools_cache/APKEditor.jar https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar
+          fi
+          if [ ! -f tools_cache/apktool.jar ]; then
+            wget -q -O tools_cache/apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar
           fi
           if [ ! -f tools_cache/uber-apk-signer.jar ]; then
             wget -q -O tools_cache/uber-apk-signer.jar https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar
@@ -76,13 +79,14 @@ jobs:
             SUCCESS=1
           else
             echo "→ প্যাকেজ নাম থেকে ডাউনলোড করা হচ্ছে: $ID"
-            apkeep -a "$ID" -d apk-pure . 2>/dev/null || true
+            # FIX: apkeep PATH-এ নেই, পুরো path দিতে হবে
+            ../tools_cache/apkeep -a "$ID" -d apk-pure . || true
             DL_CANDIDATE=$(find . -maxdepth 1 \( -name "*.apk" -o -name "*.xapk" -o -name "*.apks" \) | head -n1)
             if [ -n "$DL_CANDIDATE" ] && is_valid_zip "$DL_CANDIDATE"; then
               SUCCESS=1
             else
               rm -f ./*.apk ./*.xapk ./*.apks
-              curl -fskL -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" --max-time 120 "https://d.apkpure.net/b/APK/${ID}?version=latest" -o "apkpure_${ID}.apk" 2>/dev/null || true
+              curl -fskL -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" --max-time 120 "https://d.apkpure.net/b/APK/${ID}?version=latest" -o "apkpure_${ID}.apk" || true
               if is_valid_zip "apkpure_${ID}.apk"; then
                 SUCCESS=1
               else
@@ -117,19 +121,29 @@ jobs:
           is_valid_zip base_app.apk || { echo "::error::base_app.apk করাপ্টেড।"; exit 1; }
           echo "✅ base_app.apk প্রস্তুত ($(du -h base_app.apk | cut -f1))."
 
-      - name: Patch Network Security Config via APKEditor
+      # ============================================================
+      # FIXED PATCH STEP
+      # আগের সমস্যা:
+      #  1) dummy APK থেকে compile করা binary XML সরাসরি ঢোকানো হচ্ছিল,
+      #     কিন্তু resources.arsc-তে ওই resource-এর ID/entry তৈরি হচ্ছিল না।
+      #     ফলে Android config-টা খুঁজেই পেত না -> User CA trust হতো না
+      #     -> Reqable-এ "Connection has been shut down"।
+      #  2) APKEditor rebuild fail হলে silent ZIP-inject fallback চলত,
+      #     যেখানে AndroidManifest-ই বদলানো হতো না। APK তৈরি হতো,
+      #     কিন্তু patch একদমই থাকত না, আর workflow সবুজ দেখাত।
+      # এখন apktool দিয়ে proper decode -> plain XML যোগ -> rebuild,
+      # যাতে resources.arsc ঠিকভাবে regenerate হয়। Fail হলে fail-ই হবে।
+      # ============================================================
+      - name: Patch Network Security Config via Apktool
         if: ${{ github.event.inputs.bypass_ssl == 'true' }}
         run: |
           set -e
-          AAPT2=$(find /usr/local/lib/android/sdk/build-tools -name "aapt2" 2>/dev/null | sort -V | tail -n1)
-          ANDROID_JAR=$(find /usr/local/lib/android/sdk/platforms -name "android.jar" 2>/dev/null | sort -V | tail -n1)
-          test -n "$AAPT2" || { echo "::error::aapt2 পাওয়া যায়নি।"; exit 1; }
-          test -n "$ANDROID_JAR" || { echo "::error::android.jar পাওয়া যায়নি।"; exit 1; }
+          rm -rf apktool_work base_app_patched.apk
 
-          rm -rf apkeditor_work reqable_work
-          mkdir -p reqable_work/res/xml reqable_work/extracted
+          java -Xmx5g -jar tools_cache/apktool.jar d -f base_app.apk -o apktool_work
 
-          cat << 'EOF' > reqable_work/res/xml/network_security_config.xml
+          mkdir -p apktool_work/res/xml
+          cat << 'EOF' > apktool_work/res/xml/network_security_config.xml
           <?xml version="1.0" encoding="utf-8"?>
           <network-security-config>
               <base-config cleartextTrafficPermitted="true">
@@ -141,60 +155,56 @@ jobs:
           </network-security-config>
           EOF
 
-          cat << 'EOF' > reqable_work/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              package="com.example.dummy">
-              <application />
-          </manifest>
-          EOF
+          python3 - << 'PYEOF'
+          import re, sys
+          p = "apktool_work/AndroidManifest.xml"
+          txt = open(p, encoding="utf-8").read()
 
-          "$AAPT2" compile --dir reqable_work/res -o reqable_work/compiled_res.zip
-          "$AAPT2" link -o reqable_work/res_pkg.apk \
-            --manifest reqable_work/AndroidManifest.xml \
-            -I "$ANDROID_JAR" \
-            -R reqable_work/compiled_res.zip
-
-          unzip -q reqable_work/res_pkg.apk "res/xml/network_security_config.xml" -d reqable_work/extracted
-          test -s reqable_work/extracted/res/xml/network_security_config.xml || { echo "::error::compiled network_security_config.xml তৈরি হয়নি।"; exit 1; }
-
-          if java -Xmx5g -jar tools_cache/APKEditor.jar d -i base_app.apk -o apkeditor_work/dec; then
-            MANIFEST_XML="apkeditor_work/dec/AndroidManifest.xml"
-            if [ -f "$MANIFEST_XML" ]; then
-              python3 - << 'PYEOF'
-          import os, re
-          p = "apkeditor_work/dec/AndroidManifest.xml"
-          with open(p, "r", encoding="utf-8", errors="ignore") as f:
-              txt = f.read()
           if 'android:networkSecurityConfig=' in txt:
-              txt = re.sub(r'android:networkSecurityConfig="[^"]*"', 'android:networkSecurityConfig="@xml/network_security_config"', txt)
+              txt = re.sub(r'android:networkSecurityConfig="[^"]*"',
+                           'android:networkSecurityConfig="@xml/network_security_config"', txt)
           else:
-              txt = re.sub(r'(<application\b)', r'\1 android:networkSecurityConfig="@xml/network_security_config"', txt, count=1)
-          txt = txt.replace('android:usesCleartextTraffic="false"', 'android:usesCleartextTraffic="true"')
-          with open(p, "w", encoding="utf-8") as f:
-              f.write(txt)
-          PYEOF
-              mkdir -p apkeditor_work/dec/res/xml
-              cp reqable_work/extracted/res/xml/network_security_config.xml apkeditor_work/dec/res/xml/network_security_config.xml
-              if java -Xmx5g -jar tools_cache/APKEditor.jar b -i apkeditor_work/dec -o base_app_patched.apk && unzip -tqq base_app_patched.apk >/dev/null 2>&1; then
-                mv base_app_patched.apk base_app.apk
-                echo "✅ APKEditor দিয়ে ম্যানিফেস্ট ও network_security_config সফলভাবে বিল্ড হয়েছে।"
-              else
-                echo "⚠️ APKEditor রি-বিল্ডে সমস্যা হয়েছে, নিরাপদ ZIP-inject fallback ব্যবহার করা হচ্ছে..."
-                zip -qd base_app.apk "META-INF/*" || true
-                (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
-              fi
-            else
-              zip -qd base_app.apk "META-INF/*" || true
-              (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
-            fi
-          else
-            echo "⚠️ APKEditor ডিকম্পাইল সম্ভব হয়নি, নিরাপদ ZIP-inject fallback ব্যবহার করা হচ্ছে..."
-            zip -qd base_app.apk "META-INF/*" || true
-            (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
-          fi
+              txt, n = re.subn(r'(<application\b)',
+                               r'\1 android:networkSecurityConfig="@xml/network_security_config"',
+                               txt, count=1)
+              if n == 0:
+                  sys.exit("::error::<application> ট্যাগ পাওয়া যায়নি")
 
-          rm -rf apkeditor_work reqable_work
+          if 'android:usesCleartextTraffic=' in txt:
+              txt = txt.replace('android:usesCleartextTraffic="false"',
+                                'android:usesCleartextTraffic="true"')
+          else:
+              txt = re.sub(r'(<application\b)',
+                           r'\1 android:usesCleartextTraffic="true"', txt, count=1)
+
+          open(p, "w", encoding="utf-8").write(txt)
+          print("Manifest patched")
+          PYEOF
+
+          grep -o 'android:networkSecurityConfig="[^"]*"' apktool_work/AndroidManifest.xml
+
+          java -Xmx5g -jar tools_cache/apktool.jar b apktool_work -o base_app_patched.apk --use-aapt2
+          unzip -tqq base_app_patched.apk
+          mv base_app_patched.apk base_app.apk
+          rm -rf apktool_work
+          echo "✅ Network Security Config সত্যিই patch হয়েছে।"
+
+      - name: Verify Patch Actually Applied
+        if: ${{ github.event.inputs.bypass_ssl == 'true' }}
+        run: |
+          set -e
+          AAPT2=$(find /usr/local/lib/android/sdk/build-tools -name "aapt2" 2>/dev/null | sort -V | tail -n1)
+          test -n "$AAPT2" || { echo "::error::aapt2 পাওয়া যায়নি।"; exit 1; }
+
+          echo "--- Manifest-এ reference আছে কি না ---"
+          "$AAPT2" dump xmltree base_app.apk --file AndroidManifest.xml | grep -i "networkSecurityConfig" \
+            || { echo "::error::Manifest-এ networkSecurityConfig নেই। Patch হয়নি!"; exit 1; }
+
+          echo "--- resources.arsc-তে entry আছে কি না ---"
+          "$AAPT2" dump resources base_app.apk | grep -i "network_security_config" \
+            || { echo "::error::resources.arsc-তে network_security_config entry নেই। Patch হয়নি!"; exit 1; }
+
+          echo "✅ Verification পাস: manifest + resources.arsc দুটোতেই config আছে।"
 
       - name: Sign & Verify APK
         env:
@@ -219,40 +229,6 @@ jobs:
           unzip -tqq "$FINAL_APK" || { echo "::error::সাইন করা APK করাপ্টেড।"; exit 1; }
           java -Xmx2g -jar tools_cache/uber-apk-signer.jar -a "$FINAL_APK" --onlyVerify
           echo "✅ সাইনিং ও ভেরিফিকেশন সফল।"
-
-      - name: Automated APK Test Report
-        run: |
-          set -e
-          FINAL_APK=$(find output_signed -name "*.apk" | head -n1)
-          AAPT2=$(find /usr/local/lib/android/sdk/build-tools -name "aapt2" 2>/dev/null | sort -V | tail -n1)
-          {
-            echo "=== Reqable APK Test Report ==="
-            echo "APK: $FINAL_APK ($(du -h "$FINAL_APK" | cut -f1))"
-            echo ""
-            echo "[1] ZIP Check:"
-            unzip -t "$FINAL_APK" | tail -n 3
-            echo ""
-            echo "[2] Network Security Config Present:"
-            unzip -l "$FINAL_APK" | grep "network_security_config.xml" || echo "Not injected"
-            echo ""
-            echo "[3] Manifest Strings Check (networkSecurityConfig):"
-            if command -v strings >/dev/null 2>&1; then
-              unzip -p "$FINAL_APK" AndroidManifest.xml | strings | grep -i "networkSecurityConfig" || echo "Note: Binary manifest does not reference networkSecurityConfig directly."
-            fi
-            if [ -n "$AAPT2" ]; then
-              echo ""
-              echo "[4] Package Info:"
-              "$AAPT2" dump badging "$FINAL_APK" | grep -E "package:|launchable-activity:|targetSdkVersion:" || true
-            fi
-          } > test_report.txt
-          cat test_report.txt
-
-      - name: Upload Test Report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Reqable-APK-Test-Report
-          path: test_report.txt
 
       - name: Upload Final APK
         uses: actions/upload-artifact@v4
