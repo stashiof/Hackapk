@@ -191,6 +191,21 @@ jobs:
             exit 1
           fi
 
+      - name: Fix Split & Native Lib Manifest Flags
+        run: |
+          set -e
+          python3 - << 'EOF'
+          import os, re
+          manifest_path = "decompiled_app/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  manifest = f.read()
+              manifest = re.sub(r'\s*android:isSplitRequired="true"', '', manifest)
+              manifest = manifest.replace('android:extractNativeLibs="false"', 'android:extractNativeLibs="true"')
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(manifest)
+          EOF
+
       - name: Patch Network Security Config & SSL Pinning
         if: ${{ github.event.inputs.bypass_ssl == 'true' }}
         run: |
@@ -226,10 +241,10 @@ jobs:
                       fpath = os.path.join(root, file)
                       with open(fpath, "r", encoding="utf-8", errors="ignore") as f: content = f.read()
                       orig_content = content
-                      content, n1 = re.subn(r'(\.method\s+public(?:\s+final)?\s+check\(Ljava/lang/String;Ljava/util/List;\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .registers 3\n    return-void\3', content)
-                      content, n2 = re.subn(r'(\.method\s+public\s+checkServerTrusted\([^\)]+\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .registers 4\n    return-void\3', content)
-                      content, n3 = re.subn(r'(\.method\s+public\s+onReceivedSslError\(Landroid/webkit/WebView;Landroid/webkit/SslErrorHandler;Landroid/net/http/SslError;\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .registers 4\n    invoke-virtual {p2}, Landroid/webkit/SslErrorHandler;->proceed()V\n    return-void\3', content)
-                      content, n4 = re.subn(r'(\.method\s+public\s+verify\(Ljava/lang/String;Ljavax/net/ssl/SSLSession;\)Z\n)([\s\S]*?)(\n\.end method)', r'\1    .registers 3\n    const/4 v0, 0x1\n    return v0\3', content)
+                      content, n1 = re.subn(r'(\.method\s+public(?:\s+final)?\s+check\(Ljava/lang/String;Ljava/util/List;\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .locals 0\n    return-void\3', content)
+                      content, n2 = re.subn(r'(\.method\s+public\s+checkServerTrusted\([^\)]+\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .locals 0\n    return-void\3', content)
+                      content, n3 = re.subn(r'(\.method\s+public\s+onReceivedSslError\(Landroid/webkit/WebView;Landroid/webkit/SslErrorHandler;Landroid/net/http/SslError;\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .locals 0\n    invoke-virtual {p2}, Landroid/webkit/SslErrorHandler;->proceed()V\n    return-void\3', content)
+                      content, n4 = re.subn(r'(\.method\s+public\s+verify\(Ljava/lang/String;Ljavax/net/ssl/SSLSession;\)Z\n)([\s\S]*?)(\n\.end method)', r'\1    .locals 1\n    const/4 v0, 0x1\n    return v0\3', content)
                       total = n1 + n2 + n3 + n4
                       if total > 0 and content != orig_content:
                           with open(fpath, "w", encoding="utf-8") as f: f.write(content)
@@ -279,7 +294,7 @@ jobs:
                           if "Landroid/view/Window;->setFlags(II)V" in line or "Landroid/view/Window;->addFlags(I)V" in line:
                               context_window = "".join(lines[max(0, idx - 6):idx])
                               if "0x2000" in context_window or "0x1fff" in context_window or "8192" in context_window:
-                                  new_lines.append("# patched FLAG_SECURE: " + line.lstrip())
+                                  new_lines.append("    nop # patched FLAG_SECURE\n")
                                   changed = True
                                   patched += 1
                                   continue
@@ -314,39 +329,45 @@ jobs:
         run: |
           set -e
           python3 - << 'EOF'
-          import os, re, glob, shutil
+          import os, re
           manifest_path = "decompiled_app/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f: manifest = f.read()
           m = re.search(r'package="([^"]+)"', manifest)
           if m:
               orig_pkg = m.group(1)
               new_pkg = orig_pkg + ".clone"
-              old_path = orig_pkg.replace(".", "/")
-              new_path = new_pkg.replace(".", "/")
 
+              # আপেক্ষিক ক্লাস নাম (.MainActivity) পূর্ণ নামে রূপান্তর করা যাতে smali না সরিয়েও অ্যাপ ক্র্যাশ না করে
+              def qualify_class(match):
+                  tag, prefix, cls = match.group(1), match.group(2), match.group(3)
+                  if cls.startswith("."):
+                      return f'<{tag}{prefix}android:name="{orig_pkg}{cls}"'
+                  elif "." not in cls:
+                      return f'<{tag}{prefix}android:name="{orig_pkg}.{cls}"'
+                  return match.group(0)
+
+              manifest = re.sub(
+                  r'<(application|activity|activity-alias|service|receiver|provider)\b([^>]*?)android:name="([^"]+)"',
+                  qualify_class,
+                  manifest,
+                  flags=re.DOTALL
+              )
+
+              # ম্যানিফেস্ট প্যাকেজ, authorities এবং কাস্টম permission আপডেট (smali ও JNI অক্ষুণ্ণ রেখে)
               manifest = manifest.replace('package="%s"' % orig_pkg, 'package="%s"' % new_pkg, 1)
-              manifest = manifest.replace('android:authorities="%s"' % orig_pkg, 'android:authorities="%s"' % new_pkg)
               manifest = re.sub(r'\s*android:sharedUserId="[^"]*"', '', manifest)
-              manifest = manifest.replace(orig_pkg + ".", new_pkg + ".")
-              manifest = manifest.replace(old_path + "/", new_path + "/")
+              manifest = re.sub(
+                  r'android:authorities="([^"]*)"',
+                  lambda am: 'android:authorities="%s"' % am.group(1).replace(orig_pkg, new_pkg),
+                  manifest
+              )
+              manifest = re.sub(
+                  r'(<(?:permission|uses-permission)\b[^>]*android:name=")([^"]*")',
+                  lambda pm: pm.group(1) + pm.group(2).replace(orig_pkg + ".", new_pkg + "."),
+                  manifest
+              )
               with open(manifest_path, "w", encoding="utf-8") as f: f.write(manifest)
-
-              for smali_dir in glob.glob("decompiled_app/smali*"):
-                  src_dir = os.path.join(smali_dir, old_path)
-                  dst_dir = os.path.join(smali_dir, new_path)
-                  if os.path.isdir(src_dir):
-                      os.makedirs(os.path.dirname(dst_dir), exist_ok=True)
-                      shutil.copytree(src_dir, dst_dir, dirs_exist_ok=True)
-                      shutil.rmtree(src_dir, ignore_errors=True)
-
-              count = 0
-              for fpath in glob.glob("decompiled_app/smali*/**/*.smali", recursive=True):
-                  with open(fpath, "r", encoding="utf-8", errors="ignore") as sf: sc = sf.read()
-                  if orig_pkg + "." in sc or old_path + "/" in sc:
-                      sc = sc.replace(orig_pkg + ".", new_pkg + ".").replace(old_path + "/", new_path + "/")
-                      with open(fpath, "w", encoding="utf-8") as sf: sf.write(sc)
-                      count += 1
-              print(f"[+] Cloned {orig_pkg} -> {new_pkg} ({count} smali files rewritten)")
+              print(f"[+] Cloned manifest package: {orig_pkg} -> {new_pkg} (smali & JNI preserved)")
           EOF
 
       - name: Change App Icon
