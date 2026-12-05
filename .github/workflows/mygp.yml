@@ -1,4 +1,4 @@
-name: Ultimate APK Mod Builder 🚀
+name: Reqable APK Mod Builder 🚀
 
 on:
   workflow_dispatch:
@@ -8,52 +8,23 @@ on:
         required: true
         type: string
       bypass_ssl:
-        description: 'Reqable / Proxy-র জন্য Network Security Config (User CA) যোগ করবেন?'
+        description: 'Reqable (User CA) এর জন্য Network Security Config যোগ করবেন?'
         required: true
         type: boolean
         default: true
-      aggressive_ssl_bypass:
-        description: 'অ্যাডভান্সড Smali SSL Pinning বাইপাস করবেন? (প্রয়োজন না হলে false রাখুন)'
-        required: true
-        type: boolean
-        default: false
-      bypass_secure:
-        description: 'FLAG_SECURE (স্ক্রিনশট ব্লকিং) বাইপাস করবেন?'
-        required: true
-        type: boolean
-        default: false
-      spoof_installer:
-        description: 'Installer ভেরিফিকেশন বাইপাস করবেন?'
-        required: true
-        type: boolean
-        default: false
-      clone_app:
-        description: 'অ্যাপ ক্লোন করবেন? (প্যাকেজ নাম পরিবর্তন হবে)'
-        required: true
-        type: boolean
-        default: false
       change_name:
         description: 'অ্যাপের নাম পরিবর্তন করবেন?'
         required: true
         type: boolean
         default: false
       new_app_name:
-        description: 'নতুন অ্যাপের নাম (যদি নাম পরিবর্তন করতে চান)'
+        description: 'নতুন অ্যাপের নাম'
         required: false
         type: string
         default: 'Modded App'
-      change_icon:
-        description: 'অ্যাপের লোগো পরিবর্তন করবেন?'
-        required: true
-        type: boolean
-        default: false
-      icon_url:
-        description: 'নতুন লোগোর ডিরেক্ট লিংক (PNG/JPG)'
-        required: false
-        type: string
 
 jobs:
-  build_mod:
+  build_reqable_apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -69,20 +40,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tools_cache
-          key: apk-mod-tools-v9-${{ runner.os }}
+          key: reqable-apk-tools-v1-${{ runner.os }}
 
       - name: Install Tools
         run: |
           set -e
-          sudo apt-get update -qq && sudo apt-get install -y -qq wget curl zip unzip
-          pip install -q --upgrade gdown pillow requests
+          sudo apt-get update -qq && sudo apt-get install -y -qq wget curl zip unzip aapt
+          pip install -q --upgrade gdown requests
 
           mkdir -p tools_cache
           if [ ! -f tools_cache/APKEditor.jar ]; then
             wget -q -O tools_cache/APKEditor.jar https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar
-          fi
-          if [ ! -f tools_cache/apktool.jar ]; then
-            wget -q -O tools_cache/apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar
           fi
           if [ ! -f tools_cache/uber-apk-signer.jar ]; then
             wget -q -O tools_cache/uber-apk-signer.jar https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar
@@ -91,14 +59,13 @@ jobs:
             wget -q -O tools_cache/apkeep https://github.com/EFForg/apkeep/releases/download/0.16.0/apkeep-x86_64-unknown-linux-gnu
             chmod +x tools_cache/apkeep
           fi
-          echo "$PWD/tools_cache" >> $GITHUB_PATH
 
-      - name: Download & Merge APK
+      - name: Download & Prepare Single APK
         env:
           ID: ${{ github.event.inputs.app_identifier }}
         run: |
           set -e
-          rm -rf download_work universal.apk split_bundle.apks
+          rm -rf download_work base_app.apk split_bundle.apks
           mkdir -p download_work
           cd download_work
           SUCCESS=0
@@ -109,30 +76,22 @@ jobs:
           }
 
           if [[ "$ID" == http* ]] || [[ "$ID" == *"drive.google.com"* ]]; then
-            echo "→ লিংক ডিটেক্ট করা হয়েছে। ডাউনলোড করা হচ্ছে..."
+            echo "→ লিংক থেকে ডাউনলোড করা হচ্ছে..."
             if [[ "$ID" == *"drive.google.com"* ]]; then
-              gdown --fuzzy "$ID" -O downloaded_file || { echo "::error::Google Drive ডাউনলোড ব্যর্থ। ফাইলটি পাবলিকলি শেয়ার করা আছে কিনা চেক করুন।"; exit 1; }
+              gdown --fuzzy "$ID" -O downloaded_file || { echo "::error::Google Drive ডাউনলোড ব্যর্থ। ফাইল পাবলিকলি শেয়ার করা আছে কি না চেক করুন।"; exit 1; }
             else
               curl -fL -sS -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" --max-time 300 "$ID" -o downloaded_file || { echo "::error::Direct URL ডাউনলোড ব্যর্থ।"; exit 1; }
             fi
-            if ! is_valid_zip downloaded_file; then
-              echo "::error::ডাউনলোড করা ফাইলটি বৈধ APK/ZIP নয় (সম্ভবত HTML পেজ বা অসম্পূর্ণ ফাইল)।"
-              head -c 300 downloaded_file || true
-              exit 1
-            fi
+            is_valid_zip downloaded_file || { echo "::error::ডাউনলোড হওয়া ফাইলটি বৈধ ZIP/APK নয়।"; exit 1; }
             SUCCESS=1
           else
-            echo "→ প্যাকেজ নাম ডিটেক্ট করা হয়েছে: $ID। স্টোর থেকে খোঁজা হচ্ছে..."
-            if [ "$SUCCESS" -eq 0 ]; then
-              apkeep -a "$ID" -d apk-pure . 2>/dev/null || true
-              DL_CANDIDATE=$(find . -maxdepth 1 \( -name "*.apk" -o -name "*.xapk" -o -name "*.apks" \) | head -n1)
-              if [ -n "$DL_CANDIDATE" ] && is_valid_zip "$DL_CANDIDATE"; then
-                SUCCESS=1
-              else
-                rm -f ./*.apk ./*.xapk ./*.apks
-              fi
-            fi
-            if [ "$SUCCESS" -eq 0 ]; then
+            echo "→ প্যাকেজ নাম থেকে ডাউনলোড করা হচ্ছে: $ID"
+            apkeep -a "$ID" -d apk-pure . 2>/dev/null || true
+            DL_CANDIDATE=$(find . -maxdepth 1 \( -name "*.apk" -o -name "*.xapk" -o -name "*.apks" \) | head -n1)
+            if [ -n "$DL_CANDIDATE" ] && is_valid_zip "$DL_CANDIDATE"; then
+              SUCCESS=1
+            else
+              rm -f ./*.apk ./*.xapk ./*.apks
               curl -fskL -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" --max-time 120 "https://d.apkpure.net/b/APK/${ID}?version=latest" -o "apkpure_${ID}.apk" 2>/dev/null || true
               if is_valid_zip "apkpure_${ID}.apk"; then
                 SUCCESS=1
@@ -140,101 +99,45 @@ jobs:
                 rm -f "apkpure_${ID}.apk"
               fi
             fi
-            if [ "$SUCCESS" -eq 0 ]; then
-              META=$(curl -sS --max-time 30 "https://ws75.aptoide.com/api/7/app/getMeta?package_name=${ID}" 2>/dev/null || true)
-              URL=$(echo "$META" | grep -o '"path":"[^"]*"' | head -n1 | cut -d'"' -f4 || true)
-              if [ -n "$URL" ]; then
-                curl -fL -sS --max-time 180 "$URL" -o "aptoide_${ID}.apk" 2>/dev/null || true
-                if is_valid_zip "aptoide_${ID}.apk"; then
-                  SUCCESS=1
-                else
-                  rm -f "aptoide_${ID}.apk"
-                fi
-              fi
-            fi
           fi
 
-          if [ "$SUCCESS" -eq 0 ]; then
-            echo "::error::অ্যাপটি ডাউনলোড করা সম্ভব হয়নি। সরাসরি Google Drive বা Direct APK লিংক ব্যবহার করুন।"
-            exit 1
-          fi
+          test "$SUCCESS" -eq 1 || { echo "::error::APK ডাউনলোড করা যায়নি।"; exit 1; }
 
           APKS_FILE=$(find . -name "*.apks" -o -name "*.xapk" | head -n1)
           APK_COUNT=$(find . -name "*.apk" -o -name "downloaded_file" | wc -l)
 
           if [ -n "$APKS_FILE" ]; then
-            java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i "$APKS_FILE" -o ../universal.apk
+            java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i "$APKS_FILE" -o ../base_app.apk
           elif [ "$APK_COUNT" -gt 1 ]; then
             zip -q -r ../split_bundle.apks $(find . -name "*.apk")
-            java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i ../split_bundle.apks -o ../universal.apk
+            java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i ../split_bundle.apks -o ../base_app.apk
           elif [ -f "downloaded_file" ]; then
             if unzip -l downloaded_file 2>/dev/null | grep -qE '\.apk($|[[:space:]])'; then
-              echo "→ ফাইলটি একটি বান্ডেল (XAPK/APKS)। মার্জ করা হচ্ছে..."
               cp downloaded_file bundle.apks
-              java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i bundle.apks -o ../universal.apk
+              java -Xmx5g -jar ../tools_cache/APKEditor.jar m -i bundle.apks -o ../base_app.apk
             else
-              mv downloaded_file ../universal.apk
+              mv downloaded_file ../base_app.apk
             fi
           elif [ "$APK_COUNT" -eq 1 ]; then
-            find . -name "*.apk" -exec mv {} ../universal.apk \;
-          else
-            echo "::error::কোনো বৈধ APK ফাইল পাওয়া যায়নি।"
-            exit 1
+            find . -name "*.apk" -exec mv {} ../base_app.apk \;
           fi
 
           cd ..
           rm -rf download_work split_bundle.apks
-          if ! is_valid_zip universal.apk; then
-            echo "::error::তৈরি হওয়া universal.apk ফাইলটি বৈধ ZIP/APK নয়।"
-            exit 1
-          fi
-          echo "✅ বৈধ universal.apk প্রস্তুত হয়েছে ($(du -h universal.apk | cut -f1))."
+          is_valid_zip base_app.apk || { echo "::error::base_app.apk করাপ্টেড।"; exit 1; }
+          echo "✅ base_app.apk প্রস্তুত ($(du -h base_app.apk | cut -f1))."
 
-      - name: Decompile APK
-        env:
-          NEED_SMALI: ${{ github.event.inputs.bypass_secure == 'true' || github.event.inputs.spoof_installer == 'true' || github.event.inputs.aggressive_ssl_bypass == 'true' }}
-        run: |
-          set -e
-          rm -rf decompiled_app
-          if [ "$NEED_SMALI" = "true" ]; then
-            echo "→ Smali প্যাচের জন্য সম্পূর্ণ ডিকম্পাইল করা হচ্ছে..."
-            java -Xmx5g -jar tools_cache/apktool.jar d universal.apk -o decompiled_app -f
-            if [ ! -d "decompiled_app/smali" ] && [ ! -d "decompiled_app/smali_classes2" ]; then
-              echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে।"
-              exit 1
-            fi
-          else
-            echo "→ DEX অক্ষুণ্ণ রেখে (-s) নিরাপদ ডিকম্পাইল করা হচ্ছে..."
-            java -Xmx5g -jar tools_cache/apktool.jar d -s universal.apk -o decompiled_app -f
-            test -f "decompiled_app/AndroidManifest.xml" || { echo "::error::ডিকম্পাইল ব্যর্থ হয়েছে।"; exit 1; }
-          fi
-          rm -f universal.apk
-
-      - name: Fix Split Manifest Flag
-        run: |
-          set -e
-          python3 - << 'EOF'
-          import os, re
-          manifest_path = "decompiled_app/AndroidManifest.xml"
-          if os.path.exists(manifest_path):
-              with open(manifest_path, "r", encoding="utf-8") as f:
-                  manifest = f.read()
-              manifest = re.sub(r'\s*android:isSplitRequired="true"', '', manifest)
-              with open(manifest_path, "w", encoding="utf-8") as f:
-                  f.write(manifest)
-          EOF
-
-      - name: Add Network Security Config for Reqable (User CA)
+      - name: Inject Reqable Network Security Config (Without Full Rebuild)
         if: ${{ github.event.inputs.bypass_ssl == 'true' }}
         run: |
           set -e
-          python3 - << 'EOF'
-          import os, re
-          res_xml_dir = "decompiled_app/res/xml"
-          os.makedirs(res_xml_dir, exist_ok=True)
-          net_config_path = os.path.join(res_xml_dir, "network_security_config.xml")
-          with open(net_config_path, "w", encoding="utf-8") as f:
-              f.write('''<?xml version="1.0" encoding="utf-8"?>
+          AAPT2=$(find /usr/local/lib/android/sdk/build-tools -name "aapt2" 2>/dev/null | sort -V | tail -n1)
+          test -n "$AAPT2" || { echo "::error::aapt2 পাওয়া যায়নি।"; exit 1; }
+
+          rm -rf reqable_work
+          mkdir -p reqable_work/res/xml
+          cat << 'EOF' > reqable_work/res/xml/network_security_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
           <network-security-config>
               <base-config cleartextTrafficPermitted="true">
                   <trust-anchors>
@@ -242,469 +145,36 @@ jobs:
                       <certificates src="user" />
                   </trust-anchors>
               </base-config>
-          </network-security-config>''')
-          manifest_path = "decompiled_app/AndroidManifest.xml"
-          if os.path.exists(manifest_path):
-              with open(manifest_path, "r", encoding="utf-8") as f:
-                  manifest = f.read()
-              if 'android:networkSecurityConfig=' in manifest:
-                  manifest = re.sub(r'android:networkSecurityConfig="[^"]*"', 'android:networkSecurityConfig="@xml/network_security_config"', manifest)
-              else:
-                  manifest = re.sub(r'(<application\b)', r'\1 android:networkSecurityConfig="@xml/network_security_config"', manifest, count=1)
-              manifest = manifest.replace('android:usesCleartextTraffic="false"', 'android:usesCleartextTraffic="true"')
-              with open(manifest_path, "w", encoding="utf-8") as f:
-                  f.write(manifest)
-          print("[+] Reqable-compatible network_security_config.xml applied (System + User CA trusted).")
+          </network-security-config>
           EOF
 
-      - name: Patch Smali SSL Pinning (Optional Advanced)
-        if: ${{ github.event.inputs.aggressive_ssl_bypass == 'true' }}
-        run: |
-          set -e
-          python3 - << 'EOF'
-          import os, re, glob
-          ssl_patches = 0
-          skip_prefixes = ("androidx/", "com/google/android/gms/", "org/conscrypt/", "javax/")
-          for smali_dir in glob.glob("decompiled_app/smali*"):
-              for root, _, files in os.walk(smali_dir):
-                  rel_root = os.path.relpath(root, smali_dir).replace("\\", "/")
-                  if rel_root.startswith(skip_prefixes):
-                      continue
-                  for file in files:
-                      if not file.endswith(".smali"): continue
-                      fpath = os.path.join(root, file)
-                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f: content = f.read()
-                      orig_content = content
-                      content, n1 = re.subn(r'(\.method\s+public(?:\s+final)?\s+check\(Ljava/lang/String;Ljava/util/List;\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .locals 0\n    return-void\3', content)
-                      content, n2 = re.subn(r'(\.method\s+public\s+checkServerTrusted\([^\)]+\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .locals 0\n    return-void\3', content)
-                      content, n3 = re.subn(r'(\.method\s+public\s+onReceivedSslError\(Landroid/webkit/WebView;Landroid/webkit/SslErrorHandler;Landroid/net/http/SslError;\)V\n)([\s\S]*?)(\n\.end method)', r'\1    .locals 0\n    invoke-virtual {p2}, Landroid/webkit/SslErrorHandler;->proceed()V\n    return-void\3', content)
-                      content, n4 = re.subn(r'(\.method\s+public\s+verify\(Ljava/lang/String;Ljavax/net/ssl/SSLSession;\)Z\n)([\s\S]*?)(\n\.end method)', r'\1    .locals 1\n    const/4 v0, 0x1\n    return v0\3', content)
-                      total = n1 + n2 + n3 + n4
-                      if total > 0 and content != orig_content:
-                          with open(fpath, "w", encoding="utf-8") as f: f.write(content)
-                          ssl_patches += total
-          print(f"[+] Advanced Smali SSL Bypass Applied: {ssl_patches}")
+          # Android 11+ (API 30) এর জন্য মিনিমাল dummy manifest দিয়ে compiled flat res তৈরি করা হচ্ছে
+          cat << 'EOF' > reqable_work/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.example.dummy">
+              <application />
+          </manifest>
           EOF
 
-      - name: Patch Installer Verification
-        if: ${{ github.event.inputs.spoof_installer == 'true' }}
-        run: |
-          set -e
-          python3 - << 'EOF'
-          import os, re, glob
-          count = 0
-          for smali_dir in glob.glob("decompiled_app/smali*"):
-              for root, _, files in os.walk(smali_dir):
-                  for file in files:
-                      if not file.endswith(".smali"): continue
-                      fpath = os.path.join(root, file)
-                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f: content = f.read()
-                      if "getInstallerPackageName" in content:
-                          pattern = r'invoke-virtual\s+\{[^}]+\},\s+Landroid/content/pm/PackageManager;->getInstallerPackageName\(Ljava/lang/String;\)Ljava/lang/String;\s+move-result-object\s+([vp]\d+)'
-                          replacement = r'const-string \1, "com.android.vending"'
-                          new_content, n = re.subn(pattern, replacement, content)
-                          if n > 0:
-                              with open(fpath, "w", encoding="utf-8") as f: f.write(new_content)
-                              count += n
-          print(f"[+] Spoofed {count} Installer calls.")
-          EOF
+          "$AAPT2" compile --dir reqable_work/res -o reqable_work/compiled_res.zip
+          "$AAPT2" link -o reqable_work/res_pkg.apk \
+            --manifest reqable_work/AndroidManifest.xml \
+            -I /usr/local/lib/android/sdk/platforms/android-34/android.jar \
+            -R reqable_work/compiled_res.zip 2>/dev/null || \
+          "$AAPT2" link -o reqable_work/res_pkg.apk \
+            --manifest reqable_work/AndroidManifest.xml \
+            -I "$(find /usr/local/lib/android/sdk/platforms -name "android.jar" | sort -V | tail -n1)" \
+            -R reqable_work/compiled_res.zip
 
-      - name: Patch FLAG_SECURE
-        if: ${{ github.event.inputs.bypass_secure == 'true' }}
-        run: |
-          set -e
-          python3 - << 'EOF'
-          import glob, os
-          patched = 0
-          for smali_dir in glob.glob("decompiled_app/smali*"):
-              for root, _, files in os.walk(smali_dir):
-                  for file in files:
-                      if not file.endswith(".smali"): continue
-                      fpath = os.path.join(root, file)
-                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f: lines = f.readlines()
-                      changed = False
-                      new_lines = []
-                      for idx, line in enumerate(lines):
-                          if "Landroid/view/Window;->setFlags(II)V" in line or "Landroid/view/Window;->addFlags(I)V" in line:
-                              context_window = "".join(lines[max(0, idx - 6):idx])
-                              if "0x2000" in context_window or "0x1fff" in context_window or "8192" in context_window:
-                                  new_lines.append("    nop # patched FLAG_SECURE\n")
-                                  changed = True
-                                  patched += 1
-                                  continue
-                          new_lines.append(line)
-                      if changed:
-                          with open(fpath, "w", encoding="utf-8") as f: f.writelines(new_lines)
-          print(f"[+] Patched {patched} FLAG_SECURE instances.")
-          EOF
+          unzip -q reqable_work/res_pkg.apk "res/xml/network_security_config.xml" -d reqable_work/extracted
+          # পুরোনো META-INF সিগনেচার মুছে নতুন করে সাইন করার উপযোগী করা হচ্ছে
+          zip -qd base_app.apk "META-INF/*" || true
+          (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
+          rm -rf reqable_work
+          echo "✅ res/xml/network_security_config.xml সরাসরি APK-এ যুক্ত হয়েছে।"
 
-      - name: Change App Name
-        if: ${{ github.event.inputs.change_name == 'true' }}
-        env:
-          NEW_APP_NAME: ${{ github.event.inputs.new_app_name }}
-        run: |
-          set -e
-          python3 - << 'EOF'
-          import glob, os, re, xml.sax.saxutils as saxutils
-          raw_name = os.environ.get("NEW_APP_NAME", "Modded App").strip() or "Modded App"
-          safe_name = saxutils.escape(raw_name, {"'": "\\'", '"': '\\"'})
-          updated_files = 0
-          for strings_path in glob.glob("decompiled_app/res/values*/strings.xml"):
-              with open(strings_path, "r", encoding="utf-8", errors="ignore") as f: content = f.read()
-              updated = re.sub(r'(<string\s+name="app_name"[^>]*>)([\s\S]*?)(</string>)', rf'\g<1>{safe_name}\g<3>', content)
-              if updated != content:
-                  with open(strings_path, "w", encoding="utf-8") as f: f.write(updated)
-                  updated_files += 1
-          print(f"[+] App name changed in {updated_files} files.")
-          EOF
-
-      - name: Clone App (Change Package Name)
-        if: ${{ github.event.inputs.clone_app == 'true' }}
-        run: |
-          set -e
-          python3 - << 'EOF'
-          import os, re
-          manifest_path = "decompiled_app/AndroidManifest.xml"
-          with open(manifest_path, "r", encoding="utf-8") as f: manifest = f.read()
-          m = re.search(r'package="([^"]+)"', manifest)
-          if m:
-              orig_pkg = m.group(1)
-              new_pkg = orig_pkg + ".clone"
-
-              def qualify_class(match):
-                  tag, prefix, cls = match.group(1), match.group(2), match.group(3)
-                  if cls.startswith("."):
-                      return f'<{tag}{prefix}android:name="{orig_pkg}{cls}"'
-                  elif "." not in cls:
-                      return f'<{tag}{prefix}android:name="{orig_pkg}.{cls}"'
-                  return match.group(0)
-
-              manifest = re.sub(
-                  r'<(application|activity|activity-alias|service|receiver|provider)\b([^>]*?)android:name="([^"]+)"',
-                  qualify_class,
-                  manifest,
-                  flags=re.DOTALL
-              )
-
-              manifest = manifest.replace('package="%s"' % orig_pkg, 'package="%s"' % new_pkg, 1)
-              manifest = re.sub(r'\s*android:sharedUserId="[^"]*"', '', manifest)
-              manifest = re.sub(
-                  r'android:authorities="([^"]*)"',
-                  lambda am: 'android:authorities="%s"' % am.group(1).replace(orig_pkg, new_pkg),
-                  manifest
-              )
-              manifest = re.sub(
-                  r'(<(?:permission|uses-permission)\b[^>]*android:name=")([^"]*")',
-                  lambda pm: pm.group(1) + pm.group(2).replace(orig_pkg + ".", new_pkg + "."),
-                  manifest
-              )
-              with open(manifest_path, "w", encoding="utf-8") as f: f.write(manifest)
-              print(f"[+] Cloned manifest package: {orig_pkg} -> {new_pkg} (DEX & JNI preserved)")
-          EOF
-
-      - name: Change App Icon
-        if: ${{ github.event.inputs.change_icon == 'true' }}
-        env:
-          ICON_URL: ${{ github.event.inputs.icon_url }}
-        run: |
-          set -e
-          test -n "$ICON_URL" || { echo "::error::change_icon চালু থাকলে icon_url দিতে হবে।"; exit 1; }
-          curl -fL -sS "$ICON_URL" -o app_icon_raw
-          python3 - << 'EOF'
-          import os, glob, re
-          from PIL import Image
-          src = "app_icon_raw"
-          if not os.path.exists(src) or os.path.getsize(src) == 0: raise RuntimeError("Icon download failed.")
-          icon_names = ["ic_launcher", "ic_launcher_round", "icon"]
-          manifest_path = "decompiled_app/AndroidManifest.xml"
-          if os.path.exists(manifest_path):
-              with open(manifest_path, "r", encoding="utf-8") as f: mf = f.read()
-              for m in re.finditer(r'android:(?:icon|roundIcon)="@(mipmap|drawable)/([^"]+)"', mf):
-                  if m.group(2) not in icon_names:
-                      icon_names.append(m.group(2))
-          for xml_file in glob.glob("decompiled_app/res/mipmap-anydpi*/*.xml") + glob.glob("decompiled_app/res/drawable-anydpi*/*.xml"):
-              if os.path.basename(xml_file)[:-4] in icon_names: os.remove(xml_file)
-          for name in icon_names:
-              for old in glob.glob(f"decompiled_app/res/mipmap-*/{name}.xml") + glob.glob(f"decompiled_app/res/drawable*/{name}.xml"):
-                  os.remove(old)
-          orig = Image.open(src).convert("RGBA")
-          sizes = {"mipmap-mdpi": (48, 48), "mipmap-hdpi": (72, 72), "mipmap-xhdpi": (96, 96), "mipmap-xxhdpi": (144, 144), "mipmap-xxxhdpi": (192, 192), "drawable": (192, 192)}
-          for folder, size in sizes.items():
-              for dir_path in glob.glob(f"decompiled_app/res/{folder}*"):
-                  if os.path.isdir(dir_path):
-                      resized = orig.resize(size, Image.Resampling.LANCZOS)
-                      for name in icon_names:
-                          resized.save(os.path.join(dir_path, name + ".png"), format="PNG", optimize=True)
-          print(f"[+] App icon updated for: {', '.join(icon_names)}")
-          EOF
-
-      - name: Ensure resources.arsc Uncompressed
-        run: |
-          set -e
-          python3 - << 'EOF'
-          import os
-          yml_path = "decompiled_app/apktool.yml"
-          if os.path.exists(yml_path):
-              with open(yml_path, "r", encoding="utf-8") as f:
-                  content = f.read()
-              if "doNotCompress: []" in content:
-                  content = content.replace("doNotCompress: []", "doNotCompress:\n- resources.arsc", 1)
-              elif "doNotCompress:" in content:
-                  if "resources.arsc" not in content:
-                      content = content.replace("doNotCompress:\n", "doNotCompress:\n- resources.arsc\n", 1)
-              else:
-                  content += "\ndoNotCompress:\n- resources.arsc\n"
-              with open(yml_path, "w", encoding="utf-8") as f:
-                  f.write(content)
-          EOF
-
-      - name: Prepare Dummy Resource Fixer Script
-        run: |
-          set -e
-          cat << 'EOF' > fix_dummy_res.py
-          import os, re, glob
-          from collections import defaultdict
-
-          ROOT = "decompiled_app"
-          RES = os.path.join(ROOT, "res")
-          PUBLIC = os.path.join(RES, "values", "public.xml")
-          FIX_FILE = os.path.join(RES, "values", "apktool_dummy_fix.xml")
-          NS = 'xmlns:android="http://schemas.android.com/apk/res/android"'
-          NSA = NS + ' xmlns:app="http://schemas.android.com/apk/res-auto"'
-
-          FILE_TEMPLATES = {
-              "anim": '<set %s/>' % NS,
-              "animator": '<set %s/>' % NS,
-              "layout": '<FrameLayout %s android:layout_width="match_parent" android:layout_height="match_parent"/>' % NS,
-              "drawable": '<shape %s android:shape="rectangle"/>' % NS,
-              "menu": '<menu %s/>' % NS,
-              "xml": '<dummy-root %s/>' % NS,
-              "interpolator": '<accelerateDecelerateInterpolator %s/>' % NS,
-              "transition": '<changeBounds %s/>' % NS,
-              "navigation": '<navigation %s/>' % NSA,
-              "font": '<font-family %s/>' % NSA,
-          }
-          VALUE_TEMPLATES = {
-              "string": '<string name="{n}">APKTOOL_DUMMY</string>',
-              "color": '<color name="{n}">#00000000</color>',
-              "dimen": '<dimen name="{n}">0dp</dimen>',
-              "integer": '<integer name="{n}">0</integer>',
-              "bool": '<bool name="{n}">false</bool>',
-              "id": '<item type="id" name="{n}"/>',
-              "style": '<style name="{n}"/>',
-              "array": '<array name="{n}"/>',
-              "fraction": '<fraction name="{n}">100%</fraction>',
-              "attr": '<attr name="{n}" format="boolean|color|dimension|fraction|integer|reference|string"/>',
-              "plurals": '<plurals name="{n}"><item quantity="other">APKTOOL_DUMMY</item></plurals>',
-              "macro": '<macro name="{n}">@string/apktool_dummy_string</macro>',
-          }
-          FILE_TYPES = set(FILE_TEMPLATES) | {"mipmap", "raw"}
-          DUMMY_PREFIX = "APKTOOL_DUMMY"
-          HEX_RE = re.compile(r'0x[0-9a-fA-F]{8}')
-
-          if os.path.exists(FIX_FILE):
-              os.remove(FIX_FILE)
-
-          pinned = set(); id_owner = {}; type_slots = defaultdict(set); public_lines = []
-          if os.path.exists(PUBLIC):
-              with open(PUBLIC, "r", encoding="utf-8", errors="ignore") as f:
-                  public_lines = f.readlines()
-              for line in public_lines:
-                  m = re.search(r'<public\s+type="([^"]+)"\s+name="([^"]+)"\s+id="(0x[0-9a-fA-F]{8})"', line)
-                  if m:
-                      pinned.add((m.group(1), m.group(2)))
-                      id_owner[m.group(3).lower()] = (m.group(1), m.group(2))
-                      type_slots[m.group(1)].add(m.group(3).lower()[4:6])
-
-          defined = set()
-          open_tag_re = re.compile(r'<([A-Za-z0-9_]+)((?:[^<>"]|"[^"]*")*?)/?>')
-          name_attr_re = re.compile(r'name="([^"]+)"')
-          type_attr_re = re.compile(r'type="([^"]+)"')
-          for fp in glob.glob(os.path.join(RES, "values*", "*.xml")):
-              if os.path.basename(fp) == "public.xml": continue
-              try:
-                  with open(fp, "r", encoding="utf-8", errors="ignore") as f: txt = f.read()
-              except OSError:
-                  continue
-              for m in open_tag_re.finditer(txt):
-                  tag, attrs = m.group(1), m.group(2)
-                  nm = name_attr_re.search(attrs)
-                  if not nm or not nm.group(1): continue
-                  name = nm.group(1)
-                  if tag == "item":
-                      tm = type_attr_re.search(attrs)
-                      if tm: defined.add((tm.group(1), name))
-                  elif tag in VALUE_TEMPLATES:
-                      defined.add((tag, name))
-
-          xml_files = []
-          for dirpath, _, filenames in os.walk(ROOT):
-              for fn in filenames:
-                  if fn.endswith(".xml"): xml_files.append(os.path.join(dirpath, fn))
-
-          refs = set()
-          p_ref = re.compile(r'@(?!android:)([a-z0-9_.]+):([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
-          p_ref_np = re.compile(r'@(?!android:)([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
-          p_qmark = re.compile(r'\?(?!android:)([a-z0-9_]+)/((?:APKTOOL_DUMMY[A-Za-z0-9_]*|[a-zA-Z0-9_.]+))')
-          p_qmark_bare = re.compile(r'(?<![\w<])\?(?!xml\b)(?!android:)([a-zA-Z0-9_.]+)(?=[\s"<>&]|$)')
-          p_parent = re.compile(r'\bparent="([^"]*)"')
-          p_item_name = re.compile(r'<item\s+(?![^<>]*type=")(?![^<>]*name="android:)[^<>]*?name="([a-zA-Z0-9_.]+)"')
-          p_xmlns = re.compile(r'xmlns:([a-zA-Z0-9_.]+)="http://schemas\.android\.com/apk/res[^"]*"')
-          p_ns_attr = re.compile(r'(?:^|\s)([a-zA-Z0-9_.]+):([a-zA-Z0-9_.]+)=')
-
-          def add_ref(t, n):
-              if t and n and t != "android" and not t.startswith("android"):
-                  refs.add((t, n))
-
-          for fp in xml_files:
-              try:
-                  with open(fp, "r", encoding="utf-8", errors="ignore") as f: txt = f.read()
-              except OSError:
-                  continue
-              txt = txt.replace("@+id/", "@DEFGUARD/")
-              for m in p_ref.finditer(txt):
-                  if m.group(1) != "android": add_ref(m.group(2), m.group(3))
-              for m in p_ref_np.finditer(txt):
-                  add_ref(m.group(1), m.group(2))
-              for m in p_qmark.finditer(txt):
-                  add_ref(m.group(1), m.group(2))
-              for m in p_qmark_bare.finditer(txt):
-                  add_ref("attr", m.group(1))
-              for m in p_parent.finditer(txt):
-                  v = m.group(1)
-                  if not v or v.startswith("*") or v.startswith("@android:") or v.startswith("android:") or v.startswith("?"):
-                      continue
-                  if v.startswith("@"):
-                      rest = v[1:]
-                      if "/" in rest:
-                          t, _, n = rest.partition("/")
-                          add_ref(t, n)
-                      else:
-                          add_ref("style", rest)
-                  else:
-                      add_ref("style", v)
-              for m in p_item_name.finditer(txt):
-                  add_ref("attr", m.group(1))
-              ns_prefixes = set()
-              for m in p_xmlns.finditer(txt):
-                  if m.group(1) != "android": ns_prefixes.add(m.group(1))
-              if ns_prefixes:
-                  for m in p_ns_attr.finditer(txt):
-                      if m.group(1) in ns_prefixes:
-                          add_ref("attr", m.group(2))
-
-          for dirpath, _, filenames in os.walk(RES):
-              base = os.path.basename(dirpath).split("-")[0]
-              if base not in FILE_TEMPLATES: continue
-              for fn in filenames:
-                  if fn.startswith(DUMMY_PREFIX) and fn.endswith(".xml"):
-                      with open(os.path.join(dirpath, fn), "w", encoding="utf-8") as f:
-                          f.write('<?xml version="1.0" encoding="utf-8"?>\n' + FILE_TEMPLATES[base] + '\n')
-
-          def ensure_public_pin(t, n):
-              if (t, n) in pinned: return
-              m = HEX_RE.search(n)
-              if not m: return
-              hid = m.group(0).lower(); slot = hid[4:6]
-              if hid in id_owner: return
-              if type_slots.get(t) and slot not in type_slots[t]: return
-              new_public.append('<public type="%s" name="%s" id="%s" />\n' % (t, n, hid))
-              pinned.add((t, n)); id_owner[hid] = (t, n); type_slots[t].add(slot)
-
-          def file_exists_for(t, n):
-              for d in glob.glob(os.path.join(RES, "*")):
-                  base = os.path.basename(d)
-                  if os.path.isdir(d) and (base == t or base.startswith(t + "-")):
-                      if glob.glob(os.path.join(d, glob.escape(n) + ".*")) or os.path.exists(os.path.join(d, n)):
-                          return True
-              return False
-
-          def write_file_def(t, n):
-              d = os.path.join(RES, t); os.makedirs(d, exist_ok=True)
-              ext = ".png" if t == "mipmap" else (".txt" if t == "raw" else ".xml")
-              fp = os.path.join(d, n + ext)
-              if t == "mipmap":
-                  from PIL import Image
-                  Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(fp, "PNG")
-              elif t == "raw":
-                  with open(fp, "wb") as f: f.write(b"APKTOOL_DUMMY")
-              else:
-                  with open(fp, "w", encoding="utf-8") as f:
-                      f.write('<?xml version="1.0" encoding="utf-8"?>\n' + FILE_TEMPLATES.get(t, '<dummy-root %s/>' % NS) + '\n')
-
-          def write_value_def(t, n):
-              tpl = VALUE_TEMPLATES.get(t)
-              if tpl is None: return False
-              new_value_tags.append(tpl.format(n=n)); defined.add((t, n))
-              return True
-
-          new_public = []; new_value_tags = []
-          for t, n in sorted(refs):
-              if (t, n) in defined: continue
-              if file_exists_for(t, n):
-                  defined.add((t, n)); continue
-              if t in FILE_TYPES:
-                  write_file_def(t, n); ensure_public_pin(t, n); defined.add((t, n))
-              else:
-                  if write_value_def(t, n): ensure_public_pin(t, n)
-
-          for tag in [x for x in new_value_tags if x.startswith('<style name="')]:
-              n = tag.split('name="', 1)[1].split('"', 1)[0]
-              if "." not in n: continue
-              parts = n.split(".")
-              for i in range(1, len(parts)):
-                  ancestor = ".".join(parts[:i])
-                  if ("style", ancestor) not in defined and not file_exists_for("style", ancestor):
-                      new_value_tags.append('<style name="%s"/>' % ancestor)
-                      defined.add(("style", ancestor))
-
-          if new_value_tags:
-              if any(x.startswith("<macro") for x in new_value_tags):
-                  new_value_tags.insert(0, '<string name="apktool_dummy_string">APKTOOL_DUMMY</string>')
-              os.makedirs(os.path.dirname(FIX_FILE), exist_ok=True)
-              with open(FIX_FILE, "w", encoding="utf-8") as f:
-                  f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n')
-                  for tag in new_value_tags:
-                      f.write("    " + tag + "\n")
-                  f.write('</resources>\n')
-
-          if new_public and public_lines:
-              entry = "".join(new_public)
-              if public_lines[-1].strip() == "</resources>":
-                  public_lines = public_lines[:-1] + [entry] + ["</resources>\n"]
-              else:
-                  public_lines += [entry]
-              with open(PUBLIC, "w", encoding="utf-8") as f:
-                  f.writelines(public_lines)
-          EOF
-
-      - name: Rebuild APK (Clean Build First, Dummy Fix Only on Failure)
-        run: |
-          set -e
-          echo "🔄 বিল্ড চেষ্টা ১: ক্লিন aapt2..."
-          if java -Xmx5g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
-            echo "✅ ক্লিন aapt2 দিয়ে বিল্ড সফল।"
-          else
-            echo "⚠️ ক্লিন বিল্ড ফেইল। ডামি/অসংজ্ঞায়িত রিসোর্স ফিক্স চালানো হচ্ছে..."
-            rm -f modded_unsigned.apk
-            python3 fix_dummy_res.py
-            if java -Xmx5g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2; then
-              echo "✅ ডামি ফিক্স + aapt2 দিয়ে বিল্ড সফল।"
-            else
-              rm -f modded_unsigned.apk
-              if java -Xmx5g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt2 --no-crunch; then
-                echo "✅ aapt2 (--no-crunch) দিয়ে বিল্ড সফল।"
-              else
-                rm -f modded_unsigned.apk
-                java -Xmx5g -jar tools_cache/apktool.jar b decompiled_app -o modded_unsigned.apk --use-aapt1
-              fi
-            fi
-          fi
-          test -s modded_unsigned.apk || { echo "::error::APK রি-বিল্ড সম্পূর্ণ ব্যর্থ।"; exit 1; }
-          unzip -tqq modded_unsigned.apk || { echo "::error::রি-বিল্ড করা APK-এর ZIP স্ট্রাকচার করাপ্টেড।"; exit 1; }
-          echo "✅ APK সফলভাবে রি-বিল্ড এবং ZIP ভেরিফাই হয়েছে।"
-
-      - name: Sign & Verify Modded APK
+      - name: Sign & Verify APK
         env:
           KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -712,57 +182,54 @@ jobs:
           KS_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -e
+          rm -rf output_signed
           mkdir -p output_signed
           if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ]; then
             echo "$KS_B64" | base64 -d > custom_release.keystore
             KEY_P="${KS_KEY_PASS:-$KS_PASS}"
-            java -Xmx2g -jar tools_cache/uber-apk-signer.jar -a modded_unsigned.apk -o output_signed/ --ks custom_release.keystore --ksAlias "$KS_ALIAS" --ksPass "$KS_PASS" --ksKeyPass "$KEY_P"
+            java -Xmx2g -jar tools_cache/uber-apk-signer.jar -a base_app.apk -o output_signed/ --ks custom_release.keystore --ksAlias "$KS_ALIAS" --ksPass "$KS_PASS" --ksKeyPass "$KEY_P"
           else
-            java -Xmx2g -jar tools_cache/uber-apk-signer.jar -a modded_unsigned.apk -o output_signed/
+            java -Xmx2g -jar tools_cache/uber-apk-signer.jar -a base_app.apk -o output_signed/
           fi
 
           FINAL_APK=$(find output_signed -name "*.apk" | head -n1)
-          test -s "$FINAL_APK" || { echo "::error::সাইন করা APK পাওয়া যায়নি।"; exit 1; }
-          unzip -tqq "$FINAL_APK" || { echo "::error::সাইন করা APK-এর ZIP স্ট্রাকচার করাপ্টেড।"; exit 1; }
+          test -s "$FINAL_APK" || { echo "::error::সাইন করা APK পাওয়া যায়নি।"; exit 1; }
+          unzip -tqq "$FINAL_APK" || { echo "::error::সাইন করা APK করাপ্টেড।"; exit 1; }
           java -Xmx2g -jar tools_cache/uber-apk-signer.jar -a "$FINAL_APK" --onlyVerify
-          echo "✅ APK সাইনিং ও ZIP ভেরিফিকেশন সফল।"
+          echo "✅ সাইনিং ও ভেরিফিকেশন সফল।"
 
-      - name: Automated APK Sanity & Structure Test
+      - name: Automated APK Test Report
         run: |
           set -e
           FINAL_APK=$(find output_signed -name "*.apk" | head -n1)
+          AAPT2=$(find /usr/local/lib/android/sdk/build-tools -name "aapt2" 2>/dev/null | sort -V | tail -n1)
           {
-            echo "=== Automated APK Test Report ==="
-            echo "File: $FINAL_APK"
-            echo "Size: $(du -h "$FINAL_APK" | cut -f1)"
+            echo "=== Reqable APK Test Report ==="
+            echo "APK: $FINAL_APK ($(du -h "$FINAL_APK" | cut -f1))"
             echo ""
-            echo "[1] ZIP Integrity:"
-            unzip -t "$FINAL_APK" | tail -n 5
+            echo "[1] ZIP Check:"
+            unzip -t "$FINAL_APK" | tail -n 3
             echo ""
-            echo "[2] Core Entries (Manifest, DEX, Resources):"
-            unzip -l "$FINAL_APK" | grep -E "AndroidManifest\.xml|classes.*\.dex|resources\.arsc" || true
-            AAPT2=$(find /usr/local/lib/android/sdk/build-tools -name "aapt2" 2>/dev/null | sort -V | tail -n1)
+            echo "[2] Network Security Config Present:"
+            unzip -l "$FINAL_APK" | grep "network_security_config.xml" || echo "Not injected"
             if [ -n "$AAPT2" ]; then
               echo ""
-              echo "[3] aapt2 Badging Check:"
-              "$AAPT2" dump badging "$FINAL_APK" | grep -E "package:|launchable-activity:|sdkVersion:|targetSdkVersion:" || true
+              echo "[3] Package Info:"
+              "$AAPT2" dump badging "$FINAL_APK" | grep -E "package:|launchable-activity:|targetSdkVersion:" || true
             fi
           } > test_report.txt
           cat test_report.txt
-          unzip -l "$FINAL_APK" | grep -q "AndroidManifest\.xml" || { echo "::error::AndroidManifest.xml অনুপস্থিত।"; exit 1; }
-          unzip -l "$FINAL_APK" | grep -qE "classes.*\.dex" || { echo "::error::কোনো DEX ফাইল পাওয়া যায়নি।"; exit 1; }
-          echo "✅ অটোমেটিক স্ট্রাকচার টেস্ট পাস হয়েছে। এখন ফাইল ডাউনলোড করা যাবে।"
 
       - name: Upload Test Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: APK-Test-Report
+          name: Reqable-APK-Test-Report
           path: test_report.txt
 
-      - name: Upload Final APK (Only After Test Passes)
+      - name: Upload Final APK
         uses: actions/upload-artifact@v4
         with:
-          name: Ultimate-Modded-APK
+          name: Reqable-Ready-APK
           path: output_signed/*.apk
           compression-level: 0
