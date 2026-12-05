@@ -12,16 +12,6 @@ on:
         required: true
         type: boolean
         default: true
-      change_name:
-        description: 'অ্যাপের নাম পরিবর্তন করবেন?'
-        required: true
-        type: boolean
-        default: false
-      new_app_name:
-        description: 'নতুন অ্যাপের নাম'
-        required: false
-        type: string
-        default: 'Modded App'
 
 jobs:
   build_reqable_apk:
@@ -40,12 +30,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tools_cache
-          key: reqable-apk-tools-v1-${{ runner.os }}
+          key: reqable-apk-tools-v2-${{ runner.os }}
 
       - name: Install Tools
         run: |
           set -e
-          sudo apt-get update -qq && sudo apt-get install -y -qq wget curl zip unzip aapt
+          sudo apt-get update -qq && sudo apt-get install -y -qq wget curl zip unzip
           pip install -q --upgrade gdown requests
 
           mkdir -p tools_cache
@@ -60,7 +50,7 @@ jobs:
             chmod +x tools_cache/apkeep
           fi
 
-      - name: Download & Prepare Single APK
+      - name: Download & Merge APK
         env:
           ID: ${{ github.event.inputs.app_identifier }}
         run: |
@@ -127,15 +117,18 @@ jobs:
           is_valid_zip base_app.apk || { echo "::error::base_app.apk করাপ্টেড।"; exit 1; }
           echo "✅ base_app.apk প্রস্তুত ($(du -h base_app.apk | cut -f1))."
 
-      - name: Inject Reqable Network Security Config (Without Full Rebuild)
+      - name: Inject Reqable Network Security Config (Safe ZIP Mode)
         if: ${{ github.event.inputs.bypass_ssl == 'true' }}
         run: |
           set -e
           AAPT2=$(find /usr/local/lib/android/sdk/build-tools -name "aapt2" 2>/dev/null | sort -V | tail -n1)
+          ANDROID_JAR=$(find /usr/local/lib/android/sdk/platforms -name "android.jar" 2>/dev/null | sort -V | tail -n1)
           test -n "$AAPT2" || { echo "::error::aapt2 পাওয়া যায়নি।"; exit 1; }
+          test -n "$ANDROID_JAR" || { echo "::error::android.jar পাওয়া যায়নি।"; exit 1; }
 
           rm -rf reqable_work
-          mkdir -p reqable_work/res/xml
+          mkdir -p reqable_work/res/xml reqable_work/extracted
+
           cat << 'EOF' > reqable_work/res/xml/network_security_config.xml
           <?xml version="1.0" encoding="utf-8"?>
           <network-security-config>
@@ -148,7 +141,6 @@ jobs:
           </network-security-config>
           EOF
 
-          # Android 11+ (API 30) এর জন্য মিনিমাল dummy manifest দিয়ে compiled flat res তৈরি করা হচ্ছে
           cat << 'EOF' > reqable_work/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -160,19 +152,19 @@ jobs:
           "$AAPT2" compile --dir reqable_work/res -o reqable_work/compiled_res.zip
           "$AAPT2" link -o reqable_work/res_pkg.apk \
             --manifest reqable_work/AndroidManifest.xml \
-            -I /usr/local/lib/android/sdk/platforms/android-34/android.jar \
-            -R reqable_work/compiled_res.zip 2>/dev/null || \
-          "$AAPT2" link -o reqable_work/res_pkg.apk \
-            --manifest reqable_work/AndroidManifest.xml \
-            -I "$(find /usr/local/lib/android/sdk/platforms -name "android.jar" | sort -V | tail -n1)" \
+            -I "$ANDROID_JAR" \
             -R reqable_work/compiled_res.zip
 
           unzip -q reqable_work/res_pkg.apk "res/xml/network_security_config.xml" -d reqable_work/extracted
-          # পুরোনো META-INF সিগনেচার মুছে নতুন করে সাইন করার উপযোগী করা হচ্ছে
+          test -s reqable_work/extracted/res/xml/network_security_config.xml || { echo "::error::compiled network_security_config.xml তৈরি হয়নি।"; exit 1; }
+
+          # পুরোনো সিগনেচার/মেটা ফাইল মুছে নিরাপদভাবে XML ফাইল ইনজেক্ট করা হচ্ছে
           zip -qd base_app.apk "META-INF/*" || true
           (cd reqable_work/extracted && zip -q -r ../../base_app.apk res/xml/network_security_config.xml)
+
+          unzip -tqq base_app.apk || { echo "::error::ইনজেকশনের পর base_app.apk করাপ্টেড হয়ে গেছে।"; exit 1; }
           rm -rf reqable_work
-          echo "✅ res/xml/network_security_config.xml সরাসরি APK-এ যুক্ত হয়েছে।"
+          echo "✅ res/xml/network_security_config.xml নিরাপদভাবে APK-এ যুক্ত হয়েছে।"
 
       - name: Sign & Verify APK
         env:
@@ -212,9 +204,14 @@ jobs:
             echo ""
             echo "[2] Network Security Config Present:"
             unzip -l "$FINAL_APK" | grep "network_security_config.xml" || echo "Not injected"
+            echo ""
+            echo "[3] Manifest Strings Check (networkSecurityConfig):"
+            if command -v strings >/dev/null 2>&1; then
+              unzip -p "$FINAL_APK" AndroidManifest.xml | strings | grep -i "networkSecurityConfig" || echo "Note: Binary manifest does not reference networkSecurityConfig directly."
+            fi
             if [ -n "$AAPT2" ]; then
               echo ""
-              echo "[3] Package Info:"
+              echo "[4] Package Info:"
               "$AAPT2" dump badging "$FINAL_APK" | grep -E "package:|launchable-activity:|targetSdkVersion:" || true
             fi
           } > test_report.txt
